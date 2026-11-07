@@ -56,6 +56,20 @@ NODEMCU_EXTRA_FILE="/lmepisowifi/hotspot_data/nodemcus_extra.txt"
 
 WAN_INT_DEFAULT="br0"
 WAN_INT="br0"
+
+# Netdev the UPLOAD shaper (root HTB 1:) is attached to. Not always WAN_INT: see
+# set_qos_wan_int(). QOS_WAN_SHARED=1 means that netdev is a vendor WAN profile
+# that also carries traffic which is not the hotspot's. setup_qos() publishes
+# both to QOS_WAN_FILE so scripts that source this file with --lib (hotspot.cgi
+# -> pause_session -> del_user_qos) address the same netdev as the watchdog.
+QOS_WAN_INT="$WAN_INT_DEFAULT"
+QOS_WAN_SHARED=0
+QOS_WAN_FILE="/tmp/hotspot_qos_wan_int"
+if [ -f "$QOS_WAN_FILE" ]; then
+    read -r _qw _qs < "$QOS_WAN_FILE"
+    [ -n "$_qw" ] && QOS_WAN_INT="$_qw"
+    [ "$_qs" = "1" ] && QOS_WAN_SHARED=1
+fi
 BR0_GATEWAY="192.168.18.1"   # FALLBACK only. The live gateway is auto-detected from br0's
                              # current IP (see resolve_br0_gateway); this value is used only
                              # if br0 has no IPv4 address yet.
@@ -956,7 +970,8 @@ apply_hotspot_isolate() {
 
 cleanup_old_hotspot() {
     refresh_wan_claim
-    tc qdisc del dev $WAN_INT root 2>/dev/null
+    _qos_del_upload_roots
+    $BB rm -f "$QOS_WAN_FILE" 2>/dev/null
     for iface in $(hotspot_ifaces); do
         tc qdisc del dev "$iface" root 2>/dev/null
     done
@@ -1052,6 +1067,66 @@ resolve_wan_int() {
         done < /tmp/repurpose_active
     fi
     echo "$WAN_INT_DEFAULT"
+}
+
+# True when the root qdisc of $1 is ours (htb 1:) or the implicit kernel default
+# (handle 0:), i.e. attaching or replacing our shaper there clobbers nothing
+# another component installed. False for a missing netdev.
+_qos_root_free() {
+    local _q
+    _q=$(tc qdisc show dev "$1" 2>/dev/null | $BB head -n 1)
+    case "$_q" in
+        *"qdisc htb 1: root"*|*" 0: root"*) return 0 ;;
+    esac
+    return 1
+}
+
+# Picks the netdev the upload shaper goes on. resolve_wan_int() answers the
+# ROUTING question (repurposed WAN vs br0) and is unchanged; the shaper has to
+# sit on the netdev the packets really LEAVE through. On a vendor WAN profile
+# (nas0_N / pppN carrying the default route) that is the profile, not br0: on
+# br0 the per-user upload class never matched and uploads ran unshaped.
+#   repurposed WAN      -> that interface, as before (dedicated to the hotspot)
+#   vendor WAN profile  -> that interface, SHARED (it also carries the router's
+#                          own and non-hotspot traffic; setup_qos shapes only
+#                          hotspot-marked packets there)
+#   anything else       -> br0, as before
+# A momentary loss of the default route (PON / PPP reconnect) keeps the current
+# shared interface while it still exists, so a blip does not rebuild the whole
+# QoS tree twice. Sets QOS_WAN_INT / QOS_WAN_SHARED in the caller's shell, so
+# do not call it from inside $( ).
+set_qos_wan_int() {
+    local _w _v _pi _ps
+    _pi="$QOS_WAN_INT"; _ps="$QOS_WAN_SHARED"
+    QOS_WAN_SHARED=0
+    _w=$(resolve_wan_int)
+    if [ "$_w" != "$WAN_INT_DEFAULT" ]; then
+        QOS_WAN_INT="$_w"
+        return 0
+    fi
+    _v=$(wanprofile_default_iface)
+    if [ -z "$_v" ] && [ "$_ps" = "1" ] && ip link show "$_pi" >/dev/null 2>&1; then
+        _v="$_pi"
+    fi
+    if [ -n "$_v" ] && ip link show "$_v" >/dev/null 2>&1 && _qos_root_free "$_v"; then
+        QOS_WAN_INT="$_v"
+        QOS_WAN_SHARED=1
+        return 0
+    fi
+    QOS_WAN_INT="$WAN_INT_DEFAULT"
+    return 0
+}
+
+# Removes every upload-side root HTB (handle 1:) wherever an earlier version or
+# interface choice left one, plus the two interfaces this version may use. The
+# download tree on HOTSPOT_BR is handle 2: and is not touched here.
+_qos_del_upload_roots() {
+    local _i
+    for _i in $(tc qdisc show 2>/dev/null | $BB awk '/^qdisc htb 1: dev [^ ]+ root/ {print $5}') "$QOS_WAN_INT" "$WAN_INT"; do
+        [ "$_i" = "$HOTSPOT_BR" ] && continue
+        tc qdisc del dev "$_i" root 2>/dev/null
+    done
+    return 0
 }
 
 # Returns the upstream default-route gateway for br0, detected dynamically
@@ -1675,11 +1750,11 @@ qos_rebalance_equal_share() {
         cid=$(ip_to_cid "$ip")
         [ -z "$cid" ] && continue
         if [ "$use_batch" = "1" ]; then
-            batch="${batch}class change dev $WAN_INT classid 1:$cid htb rate $share ceil $GLOBAL_RATE burst $PER_USER_BURST quantum 1500
+            batch="${batch}class change dev $QOS_WAN_INT classid 1:$cid htb rate $share ceil $GLOBAL_RATE burst $PER_USER_BURST quantum 1500
 class change dev $HOTSPOT_BR classid 2:$cid htb rate $share ceil $GLOBAL_RATE burst $PER_USER_BURST quantum 1500
 "
         else
-            tc class change dev $WAN_INT    classid 1:$cid htb rate $share ceil $GLOBAL_RATE burst $PER_USER_BURST quantum 1500 2>/dev/null
+            tc class change dev $QOS_WAN_INT    classid 1:$cid htb rate $share ceil $GLOBAL_RATE burst $PER_USER_BURST quantum 1500 2>/dev/null
             tc class change dev $HOTSPOT_BR classid 2:$cid htb rate $share ceil $GLOBAL_RATE burst $PER_USER_BURST quantum 1500 2>/dev/null
         fi
     done < "$SESSION_FILE"
@@ -1746,7 +1821,7 @@ add_user_qos() {
     # ============================================================
     # UPLOAD (WAN) Leaf QoS - Gaming Prioritization
     # ============================================================
-    tc class add dev $WAN_INT parent 1:1 classid 1:$cid htb rate $_rate ceil $GLOBAL_RATE burst $PER_USER_BURST quantum 1500 2>/dev/null
+    tc class add dev $QOS_WAN_INT parent 1:1 classid 1:$cid htb rate $_rate ceil $GLOBAL_RATE burst $PER_USER_BURST quantum 1500 2>/dev/null
     
     # Band 1 (Gaming/VIP) and Band 2 (Bulk) as real rate-limited HTB
     # children - see comment above on why this replaced the old unbounded
@@ -1759,30 +1834,30 @@ add_user_qos() {
     # (rate=ceil=GLOBAL_RATE) lets Band 2 really borrow up to GLOBAL_RATE; the
     # outer class 1:$cid is what enforces this user's share/ceil.
     # Minors are hex: $cid:1 inner root, $cid:10 Band 1, $cid:20 Band 2.
-    tc qdisc add dev $WAN_INT parent 1:$cid handle ${cid}: htb default 20 r2q 1 2>/dev/null
-    tc class add dev $WAN_INT parent ${cid}: classid $cid:1 htb rate $GLOBAL_RATE ceil $GLOBAL_RATE burst $PER_USER_BURST 2>/dev/null
-    tc class add dev $WAN_INT parent ${cid}:1 classid $cid:10 htb rate ${_vip_rate}kbit ceil ${_vip_ceil}kbit burst 4k quantum 1500 prio 0 2>/dev/null
-    tc class add dev $WAN_INT parent ${cid}:1 classid $cid:20 htb rate ${_bulk_rate}kbit ceil $GLOBAL_RATE burst $PER_USER_BURST quantum 1500 prio 1 2>/dev/null
+    tc qdisc add dev $QOS_WAN_INT parent 1:$cid handle ${cid}: htb default 20 r2q 1 2>/dev/null
+    tc class add dev $QOS_WAN_INT parent ${cid}: classid $cid:1 htb rate $GLOBAL_RATE ceil $GLOBAL_RATE burst $PER_USER_BURST 2>/dev/null
+    tc class add dev $QOS_WAN_INT parent ${cid}:1 classid $cid:10 htb rate ${_vip_rate}kbit ceil ${_vip_ceil}kbit burst 4k quantum 1500 prio 0 2>/dev/null
+    tc class add dev $QOS_WAN_INT parent ${cid}:1 classid $cid:20 htb rate ${_bulk_rate}kbit ceil $GLOBAL_RATE burst $PER_USER_BURST quantum 1500 prio 1 2>/dev/null
 
-    _qos_add_leaf $WAN_INT ${cid}:10 $((cid+1000)): "$_vip_limit" "$_vip_fq"
-    _qos_add_leaf $WAN_INT ${cid}:20 $((cid+2000)): "$_bulk_limit" "$_bulk_fq"
+    _qos_add_leaf $QOS_WAN_INT ${cid}:10 $((cid+1000)): "$_vip_limit" "$_vip_fq"
+    _qos_add_leaf $QOS_WAN_INT ${cid}:20 $((cid+2000)): "$_bulk_limit" "$_bulk_fq"
     
-    tc filter add dev $WAN_INT parent 1:0 prio $cid handle $cid fw flowid 1:$cid 2>/dev/null
+    tc filter add dev $QOS_WAN_INT parent 1:0 prio $cid handle $cid fw flowid 1:$cid 2>/dev/null
     
     # Band 1 Filters: Route Games (UDP < 512B), Ping (ICMP), DNS, and small TCP ACKs (< 128B) into the VIP Lane
-    tc filter add dev $WAN_INT parent ${cid}:0 protocol ip prio 1 u32 match ip protocol 17 0xff match u16 0x0000 0xfe00 at 2 flowid ${cid}:10 2>/dev/null
-    tc filter add dev $WAN_INT parent ${cid}:0 protocol ip prio 2 u32 match ip protocol 1 0xff flowid ${cid}:10 2>/dev/null
-    tc filter add dev $WAN_INT parent ${cid}:0 protocol ip prio 3 u32 match ip protocol 6 0xff match u16 0x0000 0xff80 at 2 flowid ${cid}:10 2>/dev/null
+    tc filter add dev $QOS_WAN_INT parent ${cid}:0 protocol ip prio 1 u32 match ip protocol 17 0xff match u16 0x0000 0xfe00 at 2 flowid ${cid}:10 2>/dev/null
+    tc filter add dev $QOS_WAN_INT parent ${cid}:0 protocol ip prio 2 u32 match ip protocol 1 0xff flowid ${cid}:10 2>/dev/null
+    tc filter add dev $QOS_WAN_INT parent ${cid}:0 protocol ip prio 3 u32 match ip protocol 6 0xff match u16 0x0000 0xff80 at 2 flowid ${cid}:10 2>/dev/null
     # OPTIMIZATION: Catch outbound DNS (UDP 53) for fast domain resolution
-    tc filter add dev $WAN_INT parent ${cid}:0 protocol ip prio 4 u32 match ip protocol 17 0xff match ip dport 53 0xffff flowid ${cid}:10 2>/dev/null
+    tc filter add dev $QOS_WAN_INT parent ${cid}:0 protocol ip prio 4 u32 match ip protocol 17 0xff match ip dport 53 0xffff flowid ${cid}:10 2>/dev/null
     # DSCP EF (VoIP/video, e.g. Zoom/Meet/Messenger RTP - typically
     # ~1000-1200B, misses the <512B rule above) and AF41. DSCP is the top 6
     # bits of the TOS byte, so match the shifted byte value with the bottom
     # 2 ECN bits masked off: EF=0x2e<<2=0xb8, AF41=0x22<<2=0x88. Only catches
     # traffic actually marked - many Android/browser WebRTC stacks don't set
     # DSCP at all, so this is a partial win on top of the size-based rules.
-    tc filter add dev $WAN_INT parent ${cid}:0 protocol ip prio 5 u32 match ip tos 0xb8 0xfc flowid ${cid}:10 2>/dev/null
-    tc filter add dev $WAN_INT parent ${cid}:0 protocol ip prio 6 u32 match ip tos 0x88 0xfc flowid ${cid}:10 2>/dev/null
+    tc filter add dev $QOS_WAN_INT parent ${cid}:0 protocol ip prio 5 u32 match ip tos 0xb8 0xfc flowid ${cid}:10 2>/dev/null
+    tc filter add dev $QOS_WAN_INT parent ${cid}:0 protocol ip prio 6 u32 match ip tos 0x88 0xfc flowid ${cid}:10 2>/dev/null
 
     # ============================================================
     # DOWNLOAD (LAN Bridge) Leaf QoS - Gaming Prioritization
@@ -1823,9 +1898,9 @@ del_user_qos() {
     cid=$(ip_to_cid "$ip")
     [ -z "$cid" ] && return
     iptables -t mangle -D FORWARD -i $HOTSPOT_BR -m mac --mac-source "$mac" -j MARK --set-mark $cid 2>/dev/null
-    tc filter del dev $WAN_INT parent 1:0 prio $cid 2>/dev/null
-    tc qdisc  del dev $WAN_INT parent 1:$cid 2>/dev/null
-    tc class  del dev $WAN_INT classid 1:$cid 2>/dev/null
+    tc filter del dev $QOS_WAN_INT parent 1:0 prio $cid 2>/dev/null
+    tc qdisc  del dev $QOS_WAN_INT parent 1:$cid 2>/dev/null
+    tc class  del dev $QOS_WAN_INT classid 1:$cid 2>/dev/null
     tc filter del dev $HOTSPOT_BR protocol ip parent 2:0 prio $cid 2>/dev/null
     tc qdisc  del dev $HOTSPOT_BR parent 2:$cid 2>/dev/null
     tc class  del dev $HOTSPOT_BR classid 2:$cid 2>/dev/null
@@ -1846,7 +1921,7 @@ restore_qos_sessions() {
         [ -z "$cid" ] && continue
         # "parent 1:" scopes the kernel-side dump to the root HTB (see the note
         # in check_inactivity); the classid match is unchanged.
-        tc class show dev $WAN_INT parent 1: classid 1:$cid 2>/dev/null | $BB grep -q ":" && continue
+        tc class show dev $QOS_WAN_INT parent 1: classid 1:$cid 2>/dev/null | $BB grep -q ":" && continue
         add_user_qos "$mac"
     done < "$SESSION_FILE"
     # A newly (re)created class above changes how many sessions are online,
@@ -1980,7 +2055,7 @@ _at_ko_ready() {
 
 setup_anti_tether() {
     local wan_if
-    wan_if=$(resolve_wan_int)
+    wan_if="$QOS_WAN_INT"
 
     # Layer 1: clamp TTL to 1 on everything leaving toward the hotspot
     # (MikroTik-style, see header). Delete-then-add keeps it to exactly one
@@ -2054,7 +2129,7 @@ setup_anti_tether() {
 
 teardown_anti_tether() {
     local wan_if
-    wan_if=$(resolve_wan_int)
+    wan_if="$QOS_WAN_INT"
 
     # Tier 0 TTL clamp (see setup_anti_tether)
     iptables -t mangle -D POSTROUTING -o "$HOTSPOT_BR" -j TTL --ttl-set 1 2>/dev/null
@@ -2111,21 +2186,40 @@ setup_qos() {
     # neither of which touches the hotspot interfaces.
     qos_qdisc_resolve
 
-    tc qdisc del dev $WAN_INT  root 2>/dev/null
+    # Settle which netdev carries the upload shaper and publish it for --lib
+    # callers, then clear every upload-side root left by an earlier version or
+    # interface choice.
+    set_qos_wan_int
+    printf '%s %s\n' "$QOS_WAN_INT" "$QOS_WAN_SHARED" > "${QOS_WAN_FILE}.tmp" 2>/dev/null \
+        && $BB mv "${QOS_WAN_FILE}.tmp" "$QOS_WAN_FILE" 2>/dev/null
+    _qos_del_upload_roots
     tc qdisc del dev $HOTSPOT_BR root 2>/dev/null
     
     # ------------------------------------------------------------
     # UPLOAD (WAN) CONFIGURATION
     # ------------------------------------------------------------
     # Root HTB with r2q 1 prevents incorrect automatic quantum calculations at low speeds
-    tc qdisc add dev $WAN_INT root handle 1: htb default 99 r2q 1
+    if [ "$QOS_WAN_SHARED" = "1" ]; then
+        # Shared vendor WAN: the router's own traffic and any non-hotspot clients
+        # leave through this netdev too. They must NOT fall into the unauth class
+        # (UNAUTH_RATE, 12-packet leaf), so unmarked traffic goes to a pass-through
+        # class (default 98) far above any link rate with a deep FIFO. Only
+        # packets carrying a per-user mark (fw filters, add_user_qos) are shaped.
+        tc qdisc add dev $QOS_WAN_INT root handle 1: htb default 98 r2q 1
+        tc class add dev $QOS_WAN_INT parent 1: classid 1:98 htb rate 10gbit ceil 10gbit burst 512k cburst 512k quantum 1500
+        tc qdisc add dev $QOS_WAN_INT parent 1:98 handle 980: pfifo limit 1000
+    else
+        tc qdisc add dev $QOS_WAN_INT root handle 1: htb default 99 r2q 1
+    fi
     # OPTIMIZATION: Lowered root burst from 32k to 15k to prevent dumping too many packets into the modem's hardware queues (reduces ping spikes)
-    tc class add dev $WAN_INT parent 1:  classid 1:1  htb rate $GLOBAL_RATE  burst 15k
+    tc class add dev $QOS_WAN_INT parent 1:  classid 1:1  htb rate $GLOBAL_RATE  burst 15k
     
     # Default unauth class with precise quantum
-    tc class add dev $WAN_INT parent 1:1 classid 1:99 htb rate $UNAUTH_RATE  ceil $GLOBAL_RATE burst 4k quantum 1500
-    # cake (when active) or SFQ with a low packet limit (12) - see _qos_add_unauth_leaf()
-    _qos_add_unauth_leaf $WAN_INT 1:99 990: src
+    if [ "$QOS_WAN_SHARED" != "1" ]; then
+        tc class add dev $QOS_WAN_INT parent 1:1 classid 1:99 htb rate $UNAUTH_RATE  ceil $GLOBAL_RATE burst 4k quantum 1500
+        # cake (when active) or SFQ with a low packet limit (12) - see _qos_add_unauth_leaf()
+        _qos_add_unauth_leaf $QOS_WAN_INT 1:99 990: src
+    fi
 
     # ------------------------------------------------------------
     # DOWNLOAD (LAN Bridge) CONFIGURATION
@@ -2916,6 +3010,21 @@ fi
             restore_qos_sessions
         fi
 
+        # Upload shaper interface: a vendor WAN profile can come up, go away or
+        # move (PON reconnect, WAN-profile edit) while the hotspot runs. Checked
+        # every ~5 ticks rather than every tick (it forks ip/tc/awk); a vanished
+        # interface is also caught at once by the qdisc self-heal check below.
+        _qos_chk=$(( ${_qos_chk:-0} + 1 ))
+        if [ "$_qos_chk" -ge 5 ]; then
+            _qos_chk=0
+            _qos_prev="$QOS_WAN_INT:$QOS_WAN_SHARED"
+            set_qos_wan_int
+            if [ "$QOS_WAN_INT:$QOS_WAN_SHARED" != "$_qos_prev" ]; then
+                setup_qos
+                restore_qos_sessions
+            fi
+        fi
+
         # Normalise rate variables (handles bare m/k/g and mbps/kbps suffixes)
         GLOBAL_RATE=$(_norm_rate "$GLOBAL_RATE")
         PER_USER_RATE=$(_norm_rate "$PER_USER_RATE")
@@ -2950,7 +3059,7 @@ fi
         fi
 
         if ! $BB ps ww | $BB grep -v grep | $BB grep -q "hotspot_dhcp.conf"; then start_dhcp; fi
-        if ! tc qdisc show dev $WAN_INT 2>/dev/null | $BB grep -q "sfq\|htb"; then
+        if ! tc qdisc show dev $QOS_WAN_INT 2>/dev/null | $BB grep -q "sfq\|htb"; then
             setup_qos
             restore_qos_sessions   # immediately re-add per-user classes so active
                                    # sessions aren't stuck in the unauth bucket
