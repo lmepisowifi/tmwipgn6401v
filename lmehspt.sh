@@ -2753,6 +2753,84 @@ start_ntp() {
     return 1
 }
 
+# ============================================================
+# Hardware NAT control (D-17).
+# The Realtek flow cache forwards an established long flow past netfilter and
+# tc, so the per-MAC counters and the shaper never see it. While the hotspot is
+# enabled the daemon keeps it off: hwnat_off runs once per start, right after
+# cleanup_old_hotspot. It goes back on only when the hotspot is really disabled
+# (hwnat_restore: admin stop in hotspot.cgi, hotspot uninstall in module_ctl.sh).
+# Never from cleanup_old_hotspot (it runs at every start), and not on a restart,
+# a reboot or an OTA.
+# /proc/fc/ctrl/hwnat is write-only and every write prints a kernel banner, so
+# the state is read from trap_to_ps ("Trap to PS mode enabled" = flag 0 =
+# hardware NAT off) and a write happens only when it is needed.
+#   /tmp/hotspot_hwnat_off    marker: this daemon wrote the 0 (tmpfs, so a reboot
+#                             resets it together with the flag)
+#   /tmp/hotspot_hwnat_state  one word: off | kept-off | failed | n/a | config-off
+#                             (removed by hwnat_restore; a missing file means
+#                             "the hotspot is not running, no state to show")
+# Defined above the --lib guard, so hotspot.cgi can call hwnat_restore after
+# sourcing this file with --lib.
+# ============================================================
+HWNAT_CTRL="${HWNAT_CTRL:-/proc/fc/ctrl/hwnat}"
+HWNAT_TRAP="${HWNAT_TRAP:-/proc/fc/ctrl/trap_to_ps}"
+HWNAT_MARK="${HWNAT_MARK:-/tmp/hotspot_hwnat_off}"
+HWNAT_STATE="${HWNAT_STATE:-/tmp/hotspot_hwnat_state}"
+
+_hwnat_is_off() {
+    $BB grep -q 'Trap to PS mode enabled' "$HWNAT_TRAP" 2>/dev/null
+}
+
+hwnat_off() {
+    if [ "${DISABLE_HWNAT:-1}" != "1" ]; then
+        echo "config-off" > "$HWNAT_STATE" 2>/dev/null
+        return 0
+    fi
+    if [ ! -e "$HWNAT_TRAP" ] || [ ! -e "$HWNAT_CTRL" ]; then
+        echo "n/a" > "$HWNAT_STATE" 2>/dev/null
+        return 0
+    fi
+    if _hwnat_is_off; then
+        # Already 0: write nothing (a restart stays silent). Ours if an earlier
+        # start left the marker, somebody else's if not.
+        if [ -e "$HWNAT_MARK" ]; then
+            echo "off" > "$HWNAT_STATE" 2>/dev/null
+        else
+            echo "kept-off" > "$HWNAT_STATE" 2>/dev/null
+        fi
+        return 0
+    fi
+    echo 0 > "$HWNAT_CTRL" 2>/dev/null
+    # Read the state back. The driver is expected to apply the write at once, so
+    # the first read succeeds; the short retry only covers a driver that applies
+    # it a moment later, which would otherwise be reported as "failed".
+    local _hn=0
+    while [ "$_hn" -lt 3 ] && ! _hwnat_is_off; do
+        $BB sleep 0.1 2>/dev/null || $BB sleep 1
+        _hn=$((_hn + 1))
+    done
+    if _hwnat_is_off; then
+        : > "$HWNAT_MARK" 2>/dev/null
+        echo "off" > "$HWNAT_STATE" 2>/dev/null
+    else
+        echo "failed" > "$HWNAT_STATE" 2>/dev/null
+        logger -t lmehspt "hwnat: wrote 0 to $HWNAT_CTRL but $HWNAT_TRAP does not read 'Trap to PS mode enabled' - hardware NAT may still bypass the counters and the shaper" 2>/dev/null
+    fi
+    return 0
+}
+
+hwnat_restore() {
+    # Only for a real disable. Undo our own write and nothing else.
+    if [ -e "$HWNAT_MARK" ]; then
+        [ -e "$HWNAT_CTRL" ] && echo 1 > "$HWNAT_CTRL" 2>/dev/null
+        $BB rm -f "$HWNAT_MARK" 2>/dev/null
+    fi
+    # The state describes a running hotspot; after a real disable any word would be stale.
+    $BB rm -f "$HWNAT_STATE" 2>/dev/null
+    return 0
+}
+
 # Guard: if the admin UI stopped the hotspot, exit without starting.
 # Default is "1" (missing var → start normally) so the very first run,
 # before the admin page has ever saved anything, still works.
@@ -2763,6 +2841,7 @@ fi
 if [ -z "$LMEHSPT_LIB_ONLY" ]; then
 wait_for_wlan_ready
 cleanup_old_hotspot
+hwnat_off          # D-17: keep hardware NAT off while the hotspot runs (silent if it already is)
 
 
 if [ ! -f "$BOOT_MARKER" ]; then
