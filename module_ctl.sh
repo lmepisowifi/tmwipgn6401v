@@ -358,7 +358,17 @@ mod_prestop() {   # stop services + rescue data BEFORE files are removed
 }
 mod_postremove() {
     case "$1" in
-        hotspot)   set_global HOTSPOT_ENABLED 0 ;;
+        hotspot)   set_global HOTSPOT_ENABLED 0
+                   # Hardware NAT (D-17 R3): lmehspt.sh is already gone here, so
+                   # restore it inline, and only if the daemon turned it off (the
+                   # marker is in tmpfs). Runs on uninstall and when reconcile
+                   # removes re-laid files of an uninstalled module; never on
+                   # install or update (those only call mod_prestop and
+                   # mod_postinstall), so a restart does not turn it back on.
+                   if [ -f /tmp/hotspot_hwnat_off ]; then
+                       { echo 1 > /proc/fc/ctrl/hwnat; } 2>/dev/null
+                       rm -f /tmp/hotspot_hwnat_off
+                   fi ;;
         tailscale) : ;;   # /config state + config are intentionally preserved
     esac
 }
