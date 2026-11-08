@@ -1006,6 +1006,15 @@ if echo "$QS" | $BB grep -q "action=hotspot_stop"; then
     . /lmepisowifi/lmehspt.sh --lib
     cleanup_old_hotspot
 
+    # D-17 R3: this is a real disable, so give hardware NAT back. hwnat_restore
+    # does nothing unless the daemon itself turned it off (marker file), so it
+    # is safe on a router that never had it changed. Keep it HERE, after
+    # cleanup_old_hotspot, and never inside cleanup_old_hotspot (that runs at
+    # every restart, where D-17 says hardware NAT stays off). Silent on purpose:
+    # ok_json prints the HTTP headers itself, so stray output would break the
+    # reply. The type guard makes it a no-op against a lmehspt.sh without it.
+    type hwnat_restore >/dev/null 2>&1 && hwnat_restore >/dev/null 2>&1
+
     ok_json "{\"ok\":true,\"running\":false}"
 fi
 
