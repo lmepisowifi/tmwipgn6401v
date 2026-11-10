@@ -1069,14 +1069,29 @@ resolve_wan_int() {
     echo "$WAN_INT_DEFAULT"
 }
 
-# True when the root qdisc of $1 is ours (htb 1:) or the implicit kernel default
-# (handle 0:), i.e. attaching or replacing our shaper there clobbers nothing
-# another component installed. False for a missing netdev.
+# True when the root qdisc of $1 is ours (htb 1:), the implicit kernel default
+# (handle 0:), or the stock vendor prio qdisc, i.e. attaching or replacing our
+# shaper there clobbers nothing another component configured. False for a
+# missing netdev and for anything else (a foreign htb/tbf/..., a prio with
+# filters or a non-default priomap).
+#
+# The vendor stock prio: the Realtek WAN setup (libmib) puts "prio 1:" with 3
+# bands on the WAN profile netdev (nas0_N). On the RTL9607C unit this was
+# measured with NO filters, the default priomap, and it was not re-created
+# within 120 s of deleting it. Without filters the band comes only from the
+# packet priority (TOS), so replacing it loses strict priority for
+# TOS-interactive packets and nothing else.
 _qos_root_free() {
-    local _q
+    local _q _n
     _q=$(tc qdisc show dev "$1" 2>/dev/null | $BB head -n 1)
     case "$_q" in
         *"qdisc htb 1: root"*|*" 0: root"*) return 0 ;;
+    esac
+    _n=$(echo $_q)    # unquoted: collapses the double spaces tc prints
+    case "$_n" in
+        "qdisc prio 1: root "*"bands 3 priomap 1 2 2 2 1 2 0 0 1 1 1 1 1 1 1 1"*)
+            [ -z "$(tc filter show dev "$1" 2>/dev/null | $BB head -n 1)" ] && return 0
+            ;;
     esac
     return 1
 }
