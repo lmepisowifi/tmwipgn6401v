@@ -2191,6 +2191,25 @@ _qos_add_unauth_leaf() {
     tc filter add dev "$1" parent "$3" protocol ip prio 1 flow hash keys "$4" perturb 10 divisor 1024 2>/dev/null
 }
 
+# Burst (plain bytes) for the shared upload root class 1:1: one timer tick of
+# credit at the class rate, plus one MTU. HTB wakes a throttled class from a
+# kernel timer. On a HZ=100 kernel without high-resolution timers (the RTL9607C
+# build: 10 ms) the wake-up lands on a 10 ms tick, and credit above the bucket is
+# lost, so a bucket smaller than rate/100 holds the class below its own rate.
+# Measured on that router at 50mbit: burst 15k gave about 37 Mbit/s, 32k 46.6,
+# 64k 48.4 (the payload ceiling), 100k 48.0; ping under load unchanged (6 to 7 ms).
+# 64100 at 50mbit is also what tc itself picks when no burst is given. HZ=100 is
+# assumed on purpose: a faster kernel only gets more credit than it needs.
+# Never below the earlier fixed 15k; an unparsable rate keeps 15k.
+_qos_root_burst() {
+    local _k _b
+    _k=$(_rate_to_kbit "$1" 2>/dev/null)
+    case "$_k" in ''|*[!0-9]*) echo 15k; return ;; esac
+    _b=$(( _k * 5 / 4 + 1600 ))
+    [ "$_b" -lt 15360 ] && _b=15360
+    echo "$_b"
+}
+
 setup_qos() {
     # Normalise rate strings (handles bare m/k/g and mbps/kbps suffixes)
     GLOBAL_RATE=$(_norm_rate "$GLOBAL_RATE")
@@ -2226,8 +2245,11 @@ setup_qos() {
     else
         tc qdisc add dev $QOS_WAN_INT root handle 1: htb default 99 r2q 1
     fi
-    # OPTIMIZATION: Lowered root burst from 32k to 15k to prevent dumping too many packets into the modem's hardware queues (reduces ping spikes)
-    tc class add dev $QOS_WAN_INT parent 1:  classid 1:1  htb rate $GLOBAL_RATE  burst 15k
+    # The root burst was lowered from 32k to 15k to avoid dumping too many packets
+    # into the modem's hardware queues (ping spikes). On a HZ=100 kernel 15k is
+    # below one timer tick of credit and cost a third of the upload rate; it now
+    # follows the rate, see _qos_root_burst().
+    tc class add dev $QOS_WAN_INT parent 1:  classid 1:1  htb rate $GLOBAL_RATE  burst $(_qos_root_burst "$GLOBAL_RATE")
     
     # Default unauth class with precise quantum
     if [ "$QOS_WAN_SHARED" != "1" ]; then
