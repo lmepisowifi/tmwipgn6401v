@@ -976,6 +976,7 @@ cleanup_old_hotspot() {
         tc qdisc del dev "$iface" root 2>/dev/null
     done
     teardown_anti_tether 2>/dev/null
+    _qos_catchall_mark_del
     [ -f /tmp/hotspot_watchdog.pid ] && { kill -9 "$(cat /tmp/hotspot_watchdog.pid)" 2>/dev/null; rm -f /tmp/hotspot_watchdog.pid; }
     MY_PID=$$
     for pid in $($BB ps ww | $BB grep "run_test.sh" | $BB grep -v grep | $BB awk '{print $1}'); do
@@ -2210,6 +2211,23 @@ _qos_root_burst() {
     echo "$_b"
 }
 
+# D-20: catch-all upload mark. On the shared vendor WAN, a hotspot client without
+# a per-user mark (a whitelisted MAC: only add_user_qos sets that mark) would
+# leave through the pass-through class 1:98 and be uncapped, while its download
+# is already capped by 2:99. Mark such packets 0x97 so they share class 1:97, built
+# like 2:99. It only matches mark 0, so it never overrides a per-user mark, and the
+# anti-tether rules still overwrite it with 0x666. FORWARD from the hotspot bridge
+# only: the router's own traffic and non-hotspot clients keep using 1:98.
+# Removes every copy (bounded loop); not part of teardown_anti_tether, which also
+# runs when only the anti-tether setting changes.
+_qos_catchall_mark_del() {
+    local _i=0
+    while [ "$_i" -lt 8 ] && iptables -t mangle -D FORWARD -i "$HOTSPOT_BR" -m mark --mark 0 -j MARK --set-mark 0x97 2>/dev/null; do
+        _i=$((_i + 1))
+    done
+    return 0
+}
+
 setup_qos() {
     # Normalise rate strings (handles bare m/k/g and mbps/kbps suffixes)
     GLOBAL_RATE=$(_norm_rate "$GLOBAL_RATE")
@@ -2238,7 +2256,8 @@ setup_qos() {
         # leave through this netdev too. They must NOT fall into the unauth class
         # (UNAUTH_RATE, 12-packet leaf), so unmarked traffic goes to a pass-through
         # class (default 98) far above any link rate with a deep FIFO. Only
-        # packets carrying a per-user mark (fw filters, add_user_qos) are shaped.
+        # packets carrying a per-user mark (fw filters, add_user_qos) are shaped,
+        # plus the hotspot catch-all mark further below (D-20).
         tc qdisc add dev $QOS_WAN_INT root handle 1: htb default 98 r2q 1
         tc class add dev $QOS_WAN_INT parent 1: classid 1:98 htb rate 10gbit ceil 10gbit burst 512k cburst 512k quantum 1500
         tc qdisc add dev $QOS_WAN_INT parent 1:98 handle 980: pfifo limit 1000
@@ -2256,6 +2275,19 @@ setup_qos() {
         tc class add dev $QOS_WAN_INT parent 1:1 classid 1:99 htb rate $UNAUTH_RATE  ceil $GLOBAL_RATE burst 4k quantum 1500
         # cake (when active) or SFQ with a low packet limit (12) - see _qos_add_unauth_leaf()
         _qos_add_unauth_leaf $QOS_WAN_INT 1:99 990: src
+    fi
+
+    # D-20: on the shared vendor WAN, br1 traffic without a per-user mark (whitelisted
+    # MACs, walled-garden traffic of unauthenticated clients) is capped like its
+    # download: mark 0x97 -> class 1:97 (same numbers and leaf as 2:99 below).
+    # Cleared first so a rebuild never stacks a second rule. If the mark rule cannot
+    # be added (no mark match), nothing else is created and 1:98 stays the default.
+    _qos_catchall_mark_del
+    if [ "$QOS_WAN_SHARED" = "1" ] \
+       && iptables -t mangle -A FORWARD -i "$HOTSPOT_BR" -m mark --mark 0 -j MARK --set-mark 0x97 2>/dev/null; then
+        tc class add dev $QOS_WAN_INT parent 1:1 classid 1:97 htb rate $UNAUTH_RATE  ceil $GLOBAL_RATE burst 4k quantum 1500
+        _qos_add_unauth_leaf $QOS_WAN_INT 1:97 970: src
+        tc filter add dev $QOS_WAN_INT parent 1:0 prio 3 handle 0x97 fw flowid 1:97 2>/dev/null
     fi
 
     # ------------------------------------------------------------
