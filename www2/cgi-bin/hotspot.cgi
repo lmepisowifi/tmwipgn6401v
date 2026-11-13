@@ -3818,8 +3818,18 @@ fi
 # ================================================================
 # POST ?action=anti_tether_set   body: enabled=1|0
 # Enables or disables anti-tethering (TTL-based blocking of shared
-# sessions).  The iptables chain is managed directly so the change
-# takes effect immediately without a hotspot restart.
+# sessions). The setting is only SAVED here: runtime (coin_config.env, which
+# the hotspot watchdog re-sources every tick), lmehspt.sh, and the persistent
+# globals.env (which wins at the next start and survives an OTA). The
+# watchdog's hot-toggle then runs the same setup_anti_tether /
+# teardown_anti_tether as at start, within about a second; with the hotspot
+# stopped the saved value is applied by the next Start.
+# This handler used to build its own mangle chain (HOTSPOT_AT: DROP every
+# forwarded packet with TTL below 64). FORWARD sees the TTL after the router's
+# decrement, so an ordinary TTL-64 client arrives at 63 and was dropped too:
+# switching the toggle ON cut the internet for those clients while 10.0.0.1
+# (INPUT, not FORWARD) stayed reachable. The chain is removed below in case an
+# earlier version of this handler left it.
 # ================================================================
 if echo "$QS" | $BB grep -q "action=anti_tether_set"; then
     read -n "${CONTENT_LENGTH:-0}" POST_DATA
@@ -3827,25 +3837,21 @@ if echo "$QS" | $BB grep -q "action=anti_tether_set"; then
     HBR="${HOTSPOT_BR:-$(read_lmehspt_var HOTSPOT_BR)}"
     HBR="${HBR:-br1}"
     AT_CHAIN="HOTSPOT_AT"
+    _at_i=0
+    while [ "$_at_i" -lt 8 ] && iptables -t mangle -D FORWARD -i "$HBR" -j "$AT_CHAIN" 2>/dev/null; do
+        _at_i=$((_at_i + 1))
+    done
+    iptables -t mangle -F "$AT_CHAIN" 2>/dev/null
+    iptables -t mangle -X "$AT_CHAIN" 2>/dev/null
     if [ "$VAL" = "1" ]; then
-        # Build/refresh the chain
-        iptables -t mangle -N "$AT_CHAIN" 2>/dev/null
-        iptables -t mangle -F "$AT_CHAIN" 2>/dev/null
-        # Try xt_ttl; fall back to u32 matching of TTL byte (offset 0x8, top byte)
-        iptables -t mangle -A "$AT_CHAIN" -m ttl --ttl-lt 64 -j DROP 2>/dev/null || \
-            iptables -t mangle -A "$AT_CHAIN" -m u32 --u32 "0x8 >> 24 & 0xFF = 0:63" -j DROP 2>/dev/null
-        iptables -t mangle -D FORWARD -i "$HBR" -j "$AT_CHAIN" 2>/dev/null
-        iptables -t mangle -I FORWARD 1 -i "$HBR" -j "$AT_CHAIN" 2>/dev/null
         save_coin_env_var "ANTI_TETHER" "1"
         set_lmehspt_var   "ANTI_TETHER" "1"
+        set_globals_var   "ANTI_TETHER" "1"
         ok_json "{\"ok\":true,\"anti_tether\":true}"
     else
-        # Tear down the chain
-        iptables -t mangle -D FORWARD -i "$HBR" -j "$AT_CHAIN" 2>/dev/null
-        iptables -t mangle -F "$AT_CHAIN" 2>/dev/null
-        iptables -t mangle -X "$AT_CHAIN" 2>/dev/null
         save_coin_env_var "ANTI_TETHER" "0"
         set_lmehspt_var   "ANTI_TETHER" "0"
+        set_globals_var   "ANTI_TETHER" "0"
         ok_json "{\"ok\":true,\"anti_tether\":false}"
     fi
 fi
