@@ -2069,6 +2069,25 @@ _at_ko_ready() {
     return 1
 }
 
+# Remove EVERY copy of the anti-tether TTL marks (all variants: 63/127 are what
+# older releases used, 62/61/126/125 what setup_anti_tether adds now). Needed
+# because setup_anti_tether is reached from three places (firewall setup, the end
+# of setup_qos, the watchdog hot-toggle) and appends with -A: on a router that had
+# been started and rebuilt, one set per call piled up (12 rules counted), and the
+# teardown's single -D per value left 8 of them behind with no 1:666 filter or
+# class to catch them. Bounded loop like _qos_catchall_mark_del; -D fails once
+# no copy is left (or when `-m ttl` is unusable), which ends the loop.
+_at_marks_del() {
+    local _t _i
+    for _t in 63 62 61 127 126 125; do
+        _i=0
+        while [ "$_i" -lt 32 ] && iptables -t mangle -D FORWARD -i "$HOTSPOT_BR" -m ttl --ttl-eq "$_t" -j MARK --set-mark 0x666 2>/dev/null; do
+            _i=$((_i + 1))
+        done
+    done
+    return 0
+}
+
 setup_anti_tether() {
     local wan_if
     wan_if="$QOS_WAN_INT"
@@ -2096,6 +2115,10 @@ setup_anti_tether() {
     # original fallbacks below take over.
     _at_ko_ready "ttl-match" "$ANTITETHER_TTL_KO" xt_hl _at_probe_ttl_match
 
+    # 1c. Start from no marks: the set below is appended, so a second call (or a
+    # rebuild after a start) would otherwise stack another copy.
+    _at_marks_del
+
     # 2. Preferred path: mark tethered packets at FORWARD stage using xt_ttl
     # Note: Linux routes the packet (decrementing TTL by 1) BEFORE traversing the FORWARD chain.
     # Therefore, a normal device (TTL 64 or 128) will have a TTL of 63 or 127 in FORWARD.
@@ -2110,10 +2133,7 @@ setup_anti_tether() {
     fi
 
     # Clean up partial state if xt_ttl failed
-    iptables -t mangle -D FORWARD -i "$HOTSPOT_BR" -m ttl --ttl-eq 62  -j MARK --set-mark 0x666 2>/dev/null
-    iptables -t mangle -D FORWARD -i "$HOTSPOT_BR" -m ttl --ttl-eq 61  -j MARK --set-mark 0x666 2>/dev/null
-    iptables -t mangle -D FORWARD -i "$HOTSPOT_BR" -m ttl --ttl-eq 126 -j MARK --set-mark 0x666 2>/dev/null
-    iptables -t mangle -D FORWARD -i "$HOTSPOT_BR" -m ttl --ttl-eq 125 -j MARK --set-mark 0x666 2>/dev/null
+    _at_marks_del
 
     # Fallback A: Try Ingress filtering directly on the Hotspot Bridge.
     # This is 100% safe as it physically acts on br1 and cannot touch br0.
@@ -2153,15 +2173,9 @@ teardown_anti_tether() {
     # Remove direct ingress filters (this also removes all tc filters under ffff:)
     tc qdisc del dev "$HOTSPOT_BR" ingress 2>/dev/null
 
-    # Remove iptables mangle marks (single-hop and double-hop, all TTL variants)
-    # We remove both the old buggy values (63, 127) and the new fixed values (62, 126) 
-    # to cleanly handle state left behind from the prior buggy version.
-    iptables -t mangle -D FORWARD -i "$HOTSPOT_BR" -m ttl --ttl-eq 63  -j MARK --set-mark 0x666 2>/dev/null
-    iptables -t mangle -D FORWARD -i "$HOTSPOT_BR" -m ttl --ttl-eq 62  -j MARK --set-mark 0x666 2>/dev/null
-    iptables -t mangle -D FORWARD -i "$HOTSPOT_BR" -m ttl --ttl-eq 61  -j MARK --set-mark 0x666 2>/dev/null
-    iptables -t mangle -D FORWARD -i "$HOTSPOT_BR" -m ttl --ttl-eq 127 -j MARK --set-mark 0x666 2>/dev/null
-    iptables -t mangle -D FORWARD -i "$HOTSPOT_BR" -m ttl --ttl-eq 126 -j MARK --set-mark 0x666 2>/dev/null
-    iptables -t mangle -D FORWARD -i "$HOTSPOT_BR" -m ttl --ttl-eq 125 -j MARK --set-mark 0x666 2>/dev/null
+    # Remove iptables mangle marks (single-hop and double-hop, all TTL variants,
+    # every copy; the old buggy values 63/127 are still covered, see _at_marks_del)
+    _at_marks_del
     iptables -t mangle -D FORWARD -i "$HOTSPOT_BR" -j TOS --set-tos 0x10 2>/dev/null
 
     # Remove prio 1 tc filters (fw classifier + u32 Fallback B rules)
