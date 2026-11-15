@@ -945,7 +945,10 @@ fi
 
 # ================================================================
 # POST ?action=hotspot_start
-# Launches lmehspt.sh in background; marks HOTSPOT_ENABLED=1
+# Launches lmehspt.sh in background; marks HOTSPOT_ENABLED=1 in coin_config.env,
+# lmehspt.sh and the persistent globals.env. globals.env is sourced after
+# lmehspt.sh's own default and wins at the next boot, so a Start after a Stop
+# persists too (D-25).
 # ================================================================
 if echo "$QS" | $BB grep -q "action=hotspot_start"; then
     if hotspot_running; then
@@ -953,6 +956,7 @@ if echo "$QS" | $BB grep -q "action=hotspot_start"; then
     fi
     set_lmehspt_var "HOTSPOT_ENABLED" "1"
     save_coin_env_var "HOTSPOT_ENABLED" "1"
+    set_globals_var   "HOTSPOT_ENABLED" "1"
     /lmepisowifi/lmehspt.sh >/tmp/lmehspt_start.log 2>&1 &
     # Poll for the watchdog PID file instead of a fixed sleep — wait_for_wlan_ready
     # can block 90-180s at first boot, so sleep 2 would report false "not running"
@@ -972,11 +976,18 @@ fi
 
 # ================================================================
 # POST ?action=hotspot_stop
-# Kills the watchdog, tears down iptables/tc, marks HOTSPOT_ENABLED=0
+# Kills the watchdog, tears down iptables/tc, marks HOTSPOT_ENABLED=0 in the
+# same three stores. Without the globals.env write the stop was lost at the
+# next boot: globals.env (seeded HOTSPOT_ENABLED="1") is sourced after
+# lmehspt.sh's own value, the daemon came back and turned hardware NAT off
+# again (D-25, V-11.7). With it the boot gate in lmehspt.sh exits before any
+# setup, so hardware NAT stays at its boot value (D-17 R3 is unchanged: it is
+# restored here, on a real Stop only).
 # ================================================================
 if echo "$QS" | $BB grep -q "action=hotspot_stop"; then
     set_lmehspt_var "HOTSPOT_ENABLED" "0"
     save_coin_env_var "HOTSPOT_ENABLED" "0"
+    set_globals_var   "HOTSPOT_ENABLED" "0"
 
     # Kill watchdog
     if [ -f /tmp/hotspot_watchdog.pid ]; then
