@@ -274,6 +274,21 @@ hotspot_stop() {
     done
     rm -f /tmp/coin_enabled 2>/dev/null
 }
+# hotspot_stop above only kills processes. On a real removal, also take down what
+# the daemon left in the kernel (htb roots, anti-tether marks and TTL clamp, the
+# HOTSPOT chains, br1) by running its own cleanup_old_hotspot: the same call the
+# admin Stop makes in hotspot.cgi. Subshell, because lmehspt.sh redefines BB and
+# many other globals. Never touches hardware NAT (that is mod_postremove, D-17).
+# Skipped when lmehspt.sh is already gone or has no such function.
+hotspot_teardown() {
+    [ -f "$ROOT/lmehspt.sh" ] || return 0
+    (
+        LMEHSPT_LIB_ONLY=1
+        . "$ROOT/lmehspt.sh" --lib
+        command -v cleanup_old_hotspot >/dev/null 2>&1 && cleanup_old_hotspot
+    ) >/dev/null 2>&1 || true
+    return 0
+}
 hotspot_start() {
     [ -x "$ROOT/lmehspt.sh" ] || chmod +x "$ROOT/lmehspt.sh" 2>/dev/null
     [ -f "$ROOT/lmehspt.sh" ] && "$ROOT/lmehspt.sh" >/dev/null 2>&1 &
@@ -356,6 +371,11 @@ mod_prestop() {   # stop services + rescue data BEFORE files are removed
         tailscale) [ -x "$TS_CTL" ] && "$TS_CTL" preuninstall >/dev/null 2>&1 ;;
     esac
 }
+mod_preremove() { # real removal only, files still present: do_uninstall and reconcile's cleanup branch. Never install or update (they only call mod_prestop).
+    case "$1" in
+        hotspot)   hotspot_teardown ;;
+    esac
+}
 mod_postremove() {
     case "$1" in
         hotspot)   set_global HOTSPOT_ENABLED 0
@@ -368,7 +388,10 @@ mod_postremove() {
                    if [ -f /tmp/hotspot_hwnat_off ]; then
                        { echo 1 > /proc/fc/ctrl/hwnat; } 2>/dev/null
                        rm -f /tmp/hotspot_hwnat_off
-                   fi ;;
+                   fi
+                   # The state word describes a running hotspot; stale after a removal
+                   # (hwnat_restore removes it the same way on an admin stop).
+                   rm -f /tmp/hotspot_hwnat_state ;;
         tailscale) : ;;   # /config state + config are intentionally preserved
     esac
 }
@@ -404,6 +427,7 @@ do_reconcile() {
         if [ "$_st" = "uninstalled" ] && files_present "$_id"; then
             log "reconcile: removing $_id files (state=uninstalled)"
             mod_prestop "$_id"
+            mod_preremove "$_id"
             remove_files "$_id"
             mod_postremove "$_id"
         fi
@@ -504,6 +528,7 @@ do_uninstall() {
         echo '{"ok":false,"error":"install_in_progress"}'; return 1
     fi
     mod_prestop "$_id"
+    mod_preremove "$_id"
     remove_files "$_id"
     mod_postremove "$_id"
     set_state "$_id" uninstalled
