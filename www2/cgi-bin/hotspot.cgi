@@ -701,6 +701,17 @@ if echo "$QS" | $BB grep -q "action=config_get"; then
     QDS="${QOS_QDISC_STATUS:-/tmp/hotspot_qdisc_status}"
     QDA=$($BB sed -n 's/^active=//p' "$QDS" 2>/dev/null | $BB head -n 1)
     QDN=$($BB sed -n 's/^note=//p'   "$QDS" 2>/dev/null | $BB head -n 1)
+    # Hardware NAT state, one word that lmehspt.sh's hwnat_off() publishes to a
+    # tmpfs file while the hotspot runs (D-17, O3-4). Read only: this CGI never
+    # writes it. The whole file is read and whitelisted, so the reply stays valid
+    # JSON and no file content reaches it; a missing file (hotspot stopped), a
+    # file of two lines or any other word gives "".
+    HWS="${HWNAT_STATE:-/tmp/hotspot_hwnat_state}"
+    HWV=$($BB cat "$HWS" 2>/dev/null)
+    case "$HWV" in
+        off|kept-off|failed|n/a|config-off) ;;
+        *) HWV="" ;;
+    esac
     CE="${COIN_ENABLED:-$(read_lmehspt_var COIN_ENABLED)}"
     VE="${VOUCHER_ENABLED:-$(read_lmehspt_var VOUCHER_ENABLED)}"
     NIP="${NODEMCU_IP:-$(read_lmehspt_var NODEMCU_IP)}"
@@ -808,6 +819,7 @@ if echo "$QS" | $BB grep -q "action=config_get"; then
 \"free_wifi_expiry_mode\":\"$FWX\",
 \"free_wifi_expiry_minutes\":\"$FWXM\",
 \"free_wifi_claims\":$FW_CLAIMS,
+\"hwnat_state\":\"$HWV\",
 \"internet_up\":$INET_UP,
 \"hotspot_running\":$HSP_RUNNING}"
 fi
