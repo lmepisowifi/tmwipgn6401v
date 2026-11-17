@@ -21,8 +21,8 @@
 # Byte arithmetic is done in awk and printed with %.0f, never in shell $(( )) (spec 1.6 rule 1).
 # Lock order is _lock, then DATA_LOCK, never the reverse (spec A-6, A-34).
 #
-# Not in this file yet (open on issue #19, spec does not settle them): data_pause_mac, data_pause_all,
-# grant_data, voucher_parse_stream, _data_ip_to_cid.
+# Added after D-36 (issue #19): voucher_parse_stream, _data_ip_to_cid, data_pause_mac, data_pause_all, data_start_mac (G5, also the
+# time-to-data switch), grant_data. grant_data needs rvd_* from ratevalidity.sh at run time and never sources it.
 
 # ---- paths and settings (every one overridable from the environment) ----
 BB="${BB:-}"
@@ -292,5 +292,324 @@ data_stop_prepare() {
     data_flush_all
     DATA_LOCK_POLLS="$_dsave"
     data_meter_stop
+    return 0
+}
+
+# ---- voucher row parser (spec 6.1.2, 6.1.3: the reference implementation, 30 of 30 vectors of 6.1.4) ----
+# Reads voucher-file rows on stdin, writes one line per row on stdout. Opens no file, takes no lock, forks only its own awk.
+#   valid row:    1 CODE TYPE SECS MB BYTES VALID_MIN EPOCH      (EPOCH is "-" when the row has none)
+#   unredeemable: 0 CODE REASON    REASON = code | fields | duration | type | amount | validity   (reason "code" prints "-" for the code)
+voucher_parse_stream() {
+    $BB awk '
+function digits(s) { return s ~ /^[0-9]+$/ }
+function strip(s,   t) { t = s; sub(/^0+/, "", t); return (t == "") ? "0" : t }
+{
+  sub(/\r$/, "")
+  if ($0 ~ /^[ \t]*(#|$)/) next
+  code = $1
+  if (code !~ /^[A-Za-z0-9_-]+$/) { print "0 - code"; next }
+  if (NF < 2 || !digits($2)) { printf "0 %s fields\n", code; next }
+  ep = ""; st = 0; sa = 0; sv = 0
+  for (i = 3; i <= NF; i++) {
+    f = $i
+    if (i == 3 && digits(f)) { ep = f; continue }
+    p = index(f, "=")
+    if (p < 2) continue
+    k = substr(f, 1, p - 1); v = substr(f, p + 1)
+    if (k == "type")              { if (!st) { st = 1; tv = v } }
+    else if (k == "amount_mb")    { if (!sa) { sa = 1; av = v } }
+    else if (k == "validity_min") { if (!sv) { sv = 1; vv = v } }
+  }
+  type = "time"
+  if (st) {
+    if (tv == "data" || tv == "time") type = tv
+    else { printf "0 %s type\n", code; next }
+  }
+  vmin = 0
+  if (sv) {
+    if (!digits(vv) || length(strip(vv)) > 6) { printf "0 %s validity\n", code; next }
+    vmin = strip(vv) + 0
+  }
+  if (ep == "") ep = "-"
+  if (type == "data") {
+    if (!sa || !digits(av) || length(strip(av)) > 6 || strip(av) + 0 == 0) { printf "0 %s amount\n", code; next }
+    m = strip(av) + 0
+    printf "1 %s data 0 %d %.0f %d %s\n", code, m, m * 1000000, vmin, ep
+  } else {
+    s = strip($2)
+    if (s + 0 == 0 || length(s) > 9) { printf "0 %s duration\n", code; next }
+    printf "1 %s time %d 0 0 %d %s\n", code, s + 0, vmin, ep
+  }
+}'
+}
+
+# ---- MAC -> class id without the daemon (spec 8.3 rule 4, D-36): ip_to_cid's rule on get_ip_for_mac's lookup ----
+# Prints the CID (last octet + 400, host octet 5..254 inside the portal /24) or nothing. Needs PORTAL_IP (coin_config.env) for the prefix.
+_data_ip_to_cid() {
+    local _dm="$1" _dip=""
+    [ -n "$_dm" ] || return 0
+    [ -n "$DATA_PFX" ] || data_env_init
+    # neighbour table scoped to the bridge, FAILED dropped (STALE and DELAY still map), as get_ip_for_mac; /proc/net/arp is the meter's own source
+    _dip=$(ip neigh show dev "${HOTSPOT_BR:-br1}" 2>/dev/null | $BB grep -i "$_dm" | $BB grep -vi FAILED | $BB awk '{print $1}' | $BB head -n 1)
+    [ -n "$_dip" ] || _dip=$($BB awk -v m="$_dm" -v br="${HOTSPOT_BR:-br1}" \
+        'FNR > 1 && $6 == br && $3 != "0x0" && tolower($4) == tolower(m) { print $1; exit }' "${DATA_ARP:-/proc/net/arp}" 2>/dev/null)
+    printf '%s' "$_dip" | $BB awk -F. -v p="$DATA_PFX" \
+        'BEGIN { split(p, a, ".") } NF == 4 && $1 == a[1] && $2 == a[2] && $3 == a[3] && $4 + 0 >= 5 && $4 + 0 <= 254 { print $4 + 400 }'
+}
+
+# Counter baselines read now (A-29: never assume 0): DATA_UL_BASE from the MAC's HOTSPOT_FWD ACCEPT rule, DATA_DL_BASE from class 2:CID
+# (0 when the class does not exist yet: the meter creates it and the first tick charges nothing for it). Return 1 = no listing, or no rule for the MAC.
+_data_read_base() {   # $1 = MAC, $2 = CID
+    local _dm="$1" _dc="$2" _dl
+    [ -n "$DATA_IPT" ] || data_env_init
+    _dl=$($DATA_IPT 2>/dev/null) || return 1
+    DATA_UL_BASE=$(printf '%s\n' "$_dl" | $BB awk -v m="$_dm" 'BEGIN { m = tolower(m) }
+        $3 == "ACCEPT" { for (i = 9; i < NF; i++) if ($i == "MAC" && tolower($(i + 1)) == m) { s += $2; f = 1 } }
+        END { if (f) printf "%.0f", s; else printf "-" }')
+    [ "$DATA_UL_BASE" = "-" ] && return 1
+    DATA_DL_BASE=$($DATA_TC 2>/dev/null | $BB awk -v c="$_dc" '
+        $1 == "class" && $2 == "htb" { split($3, a, ":"); cur = a[2]; next }
+        $1 == "Sent" && cur != "" { if (cur == c) { printf "%.0f", $2; f = 1 } cur = "" }
+        END { if (!f) printf "0" }')
+    return 0
+}
+
+# ---- the MAC's two session rules (the pair login.sh / logout.sh use); the QoS class is never touched here (D-36) ----
+_data_rules_del() { iptables -t nat -D HOTSPOT -m mac --mac-source "$1" -j RETURN 2>/dev/null; iptables -t filter -D HOTSPOT_FWD -m mac --mac-source "$1" -j ACCEPT 2>/dev/null; return 0; }
+# guarded insert (A-27: -C first, so a resume or a switch never creates a duplicate). Sets _DATA_NAT_NEW / _DATA_FWD_NEW to 1 for a rule WE created.
+_data_rules_add() {
+    _DATA_NAT_NEW=0; _DATA_FWD_NEW=0
+    if ! iptables -t nat -C HOTSPOT -m mac --mac-source "$1" -j RETURN 2>/dev/null; then
+        iptables -t nat -I HOTSPOT 1 -m mac --mac-source "$1" -j RETURN 2>/dev/null || return 1
+        _DATA_NAT_NEW=1
+    fi
+    if ! iptables -t filter -C HOTSPOT_FWD -m mac --mac-source "$1" -j ACCEPT 2>/dev/null; then
+        if ! iptables -t filter -I HOTSPOT_FWD 1 -m mac --mac-source "$1" -j ACCEPT 2>/dev/null; then
+            [ "$_DATA_NAT_NEW" = 1 ] && iptables -t nat -D HOTSPOT -m mac --mac-source "$1" -j RETURN 2>/dev/null
+            _DATA_NAT_NEW=0; return 1
+        fi
+        _DATA_FWD_NEW=1
+    fi
+    return 0
+}
+
+# ---- active-row writers (call INSIDE DATA_LOCK; tmpfs, so no sync) ----
+_data_active_put() {   # $1 = a whole row: replace the row of its MAC, or add it
+    local _dm="${1%% *}" _drc=0
+    if [ -e "$DATA_ACTIVE_FILE" ]; then
+        $BB grep -v "^${_dm} " "$DATA_ACTIVE_FILE" > "${DATA_ACTIVE_FILE}.tmp" 2>/dev/null || _drc=$?
+    else
+        : > "${DATA_ACTIVE_FILE}.tmp" 2>/dev/null || _drc=2
+    fi
+    if [ "$_drc" -gt 1 ]; then $BB rm -f "${DATA_ACTIVE_FILE}.tmp" 2>/dev/null; return 1; fi
+    printf '%s\n' "$1" >> "${DATA_ACTIVE_FILE}.tmp" 2>/dev/null && $BB mv "${DATA_ACTIVE_FILE}.tmp" "$DATA_ACTIVE_FILE" && return 0
+    $BB rm -f "${DATA_ACTIVE_FILE}.tmp" 2>/dev/null; return 1
+}
+_data_active_add() {   # $1 = MAC, $2 = signed byte delta for REMAIN (floor 0, EXP_REMAIN kept <= REMAIN): one whole-file mv
+    $BB awk -v m="$1" -v d="$2" '$1 == m { r = $5 + d; if (r < 0) r = 0; e = $6 + 0; if (e > r) e = r
+            printf "%s %s %s %s %.0f %.0f %s %s\n", $1, $2, $3, $4, r, e, $7, $8; next } { print }' \
+        "$DATA_ACTIVE_FILE" > "${DATA_ACTIVE_FILE}.tmp" 2>/dev/null \
+        && $BB mv "${DATA_ACTIVE_FILE}.tmp" "$DATA_ACTIVE_FILE" && return 0
+    $BB rm -f "${DATA_ACTIVE_FILE}.tmp" 2>/dev/null; return 1
+}
+_data_active_drop() { # $1 = MAC, or "" for every row
+    local _drc=0
+    if [ -z "$1" ]; then : > "${DATA_ACTIVE_FILE}.tmp" 2>/dev/null || _drc=2
+    else $BB grep -v "^${1} " "$DATA_ACTIVE_FILE" > "${DATA_ACTIVE_FILE}.tmp" 2>/dev/null || _drc=$?; fi
+    if [ "$_drc" -gt 1 ]; then $BB rm -f "${DATA_ACTIVE_FILE}.tmp" 2>/dev/null; return 1; fi
+    $BB mv "${DATA_ACTIVE_FILE}.tmp" "$DATA_ACTIVE_FILE"
+}
+
+# ---- pause (spec 2.5, 2.6 kick, D-36): the class STAYS, only the two rules go ----
+# data_pause_mac MAC: caller holds _lock; this takes DATA_LOCK itself unless this process already holds it (D-38). Order: exact snapshot, flush (DATA_FILE row with the live REMAIN, the frozen
+# bucket as a shadow row: the row rvd_freeze writes, here written by the one flush path so no rvd_* is needed), then under DATA_LOCK remove the two
+# rules and drop the row. Returns 0 paused (DATA_PAUSED_REMAIN = bytes left, as paused), 1 = not running data, or the lock/flush failed and NOTHING
+# was removed (the session keeps running).
+data_pause_mac() {
+    local _dm="$1" _dr _tk=0
+    DATA_PAUSED_REMAIN=0
+    [ -n "$_dm" ] || return 1
+    $BB grep -q "^${_dm} " "$DATA_ACTIVE_FILE" 2>/dev/null || return 1
+    _data_lock_held || { data_lock $DATA_LOCK_POLLS || return 1; _tk=1; }     # D-38: one lock around snapshot, flush and cut; the nested calls see it held
+    data_snapshot_mac "$_dm"                    # a failed counter read keeps the last tick's balance (customer-favourable)
+    data_flush_all || { _data_unlock_if "$_tk"; return 1; }
+    _dr=$($BB grep "^${_dm} " "$DATA_ACTIVE_FILE" 2>/dev/null | $BB awk '{ printf "%.0f", $5 }')
+    _data_rules_del "$_dm"
+    if ! _data_active_drop "$_dm"; then _data_unlock_if "$_tk"; return 1; fi
+    _data_unlock_if "$_tk"
+    DATA_PAUSED_REMAIN="${_dr:-0}"
+    return 0
+}
+
+# data_pause_all (D-34): every running data session to paused, then stop the meter. Used by ota.sh on a rollback to a version without datalib.sh,
+# by data_import overwrite and by the reboot flush. Flush first (a flush with no active row writes nothing), then under DATA_LOCK cut every row's two
+# rules and empty the active file, then stop the meter. Waits are bounded (DATA_STOP_POLLS, default 5 s). 1 = could not take the lock: nothing cut.
+data_pause_all() {
+    local _dsave="$DATA_LOCK_POLLS" _dm _dx _drc=0 _tk=0
+    DATA_LOCK_POLLS="${DATA_STOP_POLLS:-50}"
+    if [ -s "$DATA_ACTIVE_FILE" ]; then
+        _data_lock_held || { if ! data_lock "$DATA_LOCK_POLLS"; then DATA_LOCK_POLLS="$_dsave"; return 1; fi; _tk=1; }     # D-38: one lock around snapshot, flush, cut
+        data_snapshot_all
+        data_flush_all
+        while read -r _dm _dx; do
+            [ -n "$_dm" ] && _data_rules_del "$_dm"
+        done < "$DATA_ACTIVE_FILE"
+        _data_active_drop "" || _drc=1
+        _data_unlock_if "$_tk"
+    fi
+    DATA_LOCK_POLLS="$_dsave"
+    data_meter_stop
+    return "$_drc"
+}
+
+# ---- start a data session for a MAC that has a DATA_FILE balance (grant protocol G5; also the time -> data switch and the auto-switch) ----
+# data_start_mac MAC: caller holds _lock (this takes DATA_LOCK itself unless this process already holds it, D-38). Returns 0 = running. Returns 1 with DATA_GRANT_REASON set:
+#   no_class (no resolvable IP / class id), whitelisted, rules (an insert failed or the counters cannot be read), and the internal ones
+#   no_balance (no DATA_FILE row: I-3 needs it first), no_rvd (rvd_apply_resume not loaded), lock, commit. After a failure nothing of ours is left behind:
+#   the rules WE inserted are removed again, a rule that already existed is not touched.
+data_start_mac() {
+    local _dm="$1" _dcid _dnow _dup _dx _dold _dr _dt _dl _dex _ddl _dlm _dnew _dfx _tk=0
+    DATA_GRANT_REASON=""
+    data_is_whitelisted "$_dm" && { DATA_GRANT_REASON=whitelisted; return 1; }
+    _dcid=$(_data_ip_to_cid "$_dm")
+    [ -n "$_dcid" ] || { DATA_GRANT_REASON=no_class; return 1; }
+    type rvd_apply_resume >/dev/null 2>&1 || { DATA_GRANT_REASON=no_rvd; return 1; }
+    $BB grep -q "^${_dm} " "$DATA_FILE" 2>/dev/null || { DATA_GRANT_REASON=no_balance; return 1; }
+    [ -n "$DATA_IPT" ] || data_env_init
+    read -r _dup _dx < /proc/uptime; _dnow=${_dup%%.*}
+    RVD_FORFEITED=0; RVD_EXP=0; RVD_DEADLINE_ABS=0
+    rvd_apply_resume "$_dm" "$_dnow" || logger -t datalib "data_start_mac: rvd_apply_resume failed - starting without a window" 2>/dev/null
+    _dfx="${RVD_FORFEITED:-0}"; case "$_dfx" in ''|*[!0-9]*) _dfx=0 ;; esac
+    _dex="${RVD_EXP:-0}";       case "$_dex" in ''|*[!0-9]*) _dex=0 ;; esac
+    _ddl="${RVD_DEADLINE_ABS:-0}"; case "$_ddl" in ''|*[!0-9]*) _ddl=0 ;; esac
+    if ! _data_rules_add "$_dm"; then DATA_GRANT_REASON=rules; return 1; fi
+    if ! _data_read_base "$_dm" "$_dcid"; then
+        [ "$_DATA_NAT_NEW" = 1 ] && iptables -t nat -D HOTSPOT -m mac --mac-source "$_dm" -j RETURN 2>/dev/null
+        [ "$_DATA_FWD_NEW" = 1 ] && iptables -t filter -D HOTSPOT_FWD -m mac --mac-source "$_dm" -j ACCEPT 2>/dev/null
+        DATA_GRANT_REASON=rules; return 1
+    fi
+    if ! _data_lock_held && ! { data_lock "${DATA_GRANT_POLLS:-20}" && _tk=1; }; then
+        [ "$_DATA_NAT_NEW" = 1 ] && iptables -t nat -D HOTSPOT -m mac --mac-source "$_dm" -j RETURN 2>/dev/null
+        [ "$_DATA_FWD_NEW" = 1 ] && iptables -t filter -D HOTSPOT_FWD -m mac --mac-source "$_dm" -j ACCEPT 2>/dev/null
+        DATA_GRANT_REASON=lock; return 1
+    fi
+    # DATA_FILE first (I-3): LASTMODE becomes data, and a late forfeit is taken off REMAIN and TOTAL (G1)
+    _dold=$($BB grep "^${_dm} " "$DATA_FILE" 2>/dev/null | $BB head -n 1)
+    _dnew=$($BB awk -v mac="$_dm" -v f="$_dfx" -v row="$_dold" 'BEGIN { n = split(row, o, " "); if (n < 3) exit
+        r = o[2] - f; t = o[3] - f; if (r < 0) r = 0; if (t < 0) t = 0; if (t < r) t = r
+        printf "%s %.0f %.0f data\n", mac, r, t }')
+    read -r _dx _dr _dt _dl <<EOT
+$_dnew
+EOT
+    case "$_dr" in ''|*[!0-9]*) _dr="" ;; esac
+    if [ -z "$_dr" ] || [ "$_dr" = 0 ]; then
+        _data_unlock_if "$_tk"
+        [ "$_DATA_NAT_NEW" = 1 ] && iptables -t nat -D HOTSPOT -m mac --mac-source "$_dm" -j RETURN 2>/dev/null
+        [ "$_DATA_FWD_NEW" = 1 ] && iptables -t filter -D HOTSPOT_FWD -m mac --mac-source "$_dm" -j ACCEPT 2>/dev/null
+        DATA_GRANT_REASON=no_balance; return 1
+    fi
+    if [ "$_dnew" != "$_dold" ]; then
+        if ! { _data_file_stage_excl "$_dm" && printf '%s\n' "$_dnew" >> "${DATA_FILE}.tmp" && _data_file_commit; } 2>/dev/null; then
+            _data_unlock_if "$_tk"
+            [ "$_DATA_NAT_NEW" = 1 ] && iptables -t nat -D HOTSPOT -m mac --mac-source "$_dm" -j RETURN 2>/dev/null
+            [ "$_DATA_FWD_NEW" = 1 ] && iptables -t filter -D HOTSPOT_FWD -m mac --mac-source "$_dm" -j ACCEPT 2>/dev/null
+            DATA_GRANT_REASON=commit; return 1
+        fi
+    fi
+    # the expiring part can never exceed what is left; an empty bucket has no deadline (spec 5.2 rule 1)
+    _dex=$($BB awk -v e="$_dex" -v r="$_dr" 'BEGIN { if (e + 0 > r + 0) e = r; printf "%.0f", e + 0 }')
+    [ "$_dex" = 0 ] && _ddl=0
+    if ! _data_active_put "$_dm $_dcid $DATA_UL_BASE $DATA_DL_BASE $_dr $_dex $_ddl $_dnow"; then
+        _data_unlock_if "$_tk"
+        [ "$_DATA_NAT_NEW" = 1 ] && iptables -t nat -D HOTSPOT -m mac --mac-source "$_dm" -j RETURN 2>/dev/null
+        [ "$_DATA_FWD_NEW" = 1 ] && iptables -t filter -D HOTSPOT_FWD -m mac --mac-source "$_dm" -j ACCEPT 2>/dev/null
+        DATA_GRANT_REASON=lock; return 1
+    fi
+    _data_unlock_if "$_tk"
+    return 0
+}
+
+# A time balance exists for the MAC (live session row, or a paused users.txt row with seconds left): chooses LASTMODE of a data row we create (1.2 rule 6).
+_data_has_time_balance() {
+    local _du="${USERS_FILE:-/lmepisowifi/hotspot_data/users.txt}" _ds="${SESSION_FILE:-/tmp/active_sessions.txt}"
+    [ -f "$_ds" ] && $BB grep -q "^$1 " "$_ds" 2>/dev/null && return 0
+    [ -f "$_du" ] && $BB awk -v m="$1" '$1 == m && $2 == "paused" && ($3 + 0) > 0 { f = 1 } END { exit !f }' "$_du" 2>/dev/null
+}
+
+# The new DATA_FILE row of a credit (G1 forfeit off, G2 bytes on). Prints "MAC REMAIN TOTAL LASTMODE". A running MAC takes its REMAIN from the active row
+# (the authoritative one, 1.2 rule 4), TOTAL from the row. $1=MAC $2=bytes $3=forfeited $4=LASTMODE for a row we create $5=old row text $6=active row text
+_data_credit_row() {
+    $BB awk -v mac="$1" -v b="$2" -v f="$3" -v lm="$4" -v old="$5" -v act="$6" 'BEGIN {
+        n = split(old, o, " "); m = split(act, a, " ")
+        if (m >= 5)      { r = a[5] + 0; t = (n >= 3) ? o[3] + 0 : r }
+        else if (n >= 3) { r = o[2] + 0; t = o[3] + 0 }
+        else             { r = 0; t = 0 }
+        if (t < r) t = r
+        r -= f; if (r < 0) r = 0; t -= f; if (t < 0) t = 0
+        r += b; t += b; if (t < r) t = r
+        l = (n >= 4) ? o[4] : lm
+        if (l != "time" && l != "data") l = "data"
+        printf "%s %.0f %.0f %s\n", mac, r, t, l }'
+}
+
+# ---- grant_data MAC BYTES EXP_BYTES VALID_SECS BALANCE_ONLY|RESUME  (spec 8.3 rule 4 as amended by D-36; 5.4 G1 to G5; 6.4.4 paths C and D) ----
+# Caller holds _lock; DATA_LOCK is taken inside unless this process already holds it (D-38), in short pieces, and not held by grant_data itself while an
+# rvd_* function runs (they take it unless held, 5.3.7, and B's _rvd_lock honours that); a caller that holds it keeps it throughout. Needs rvd_resolve, rvd_grant, rvd_apply_resume (ratevalidity.sh, T3) loaded at run time: if not, it fails BEFORE crediting anything.
+# Returns 0 = credited (and, for RESUME, running). Returns 1 with DATA_GRANT_REASON:
+#   no_class | whitelisted | rules   the balance IS credited and stays paused (a RESUME that could not start): the caller answers success, "online":false, "reason"
+#   lock | commit | args | no_rvd    NOTHING was credited: the caller restores the voucher and answers try_again (6.4.5)
+# A MAC that already has an active row is credited live whatever the mode argument says. G1 resolve runs only for a MAC that is not running data.
+grant_data() {
+    local _gm="$1" _gb="$2" _ge="${3:-0}" _gv="${4:-0}" _gmode="$5" _gup _gx _gnow _gf=0 _glive=0 _glm _gold _gact _gnew _gk _gcr=0 _tk=0
+    DATA_GRANT_REASON=""
+    case "$_gm" in ??:??:??:??:??:??) ;; *) DATA_GRANT_REASON=args; return 1 ;; esac
+    case "$_gb" in ''|*[!0-9]*) DATA_GRANT_REASON=args; return 1 ;; esac
+    case "$_gb" in *[!0]*) ;; *) DATA_GRANT_REASON=args; return 1 ;; esac
+    case "$_ge$_gv" in *[!0-9]*) DATA_GRANT_REASON=args; return 1 ;; esac
+    case "$_gmode" in BALANCE_ONLY|RESUME) ;; *) DATA_GRANT_REASON=args; return 1 ;; esac
+    type rvd_resolve >/dev/null 2>&1 && type rvd_grant >/dev/null 2>&1 && type rvd_apply_resume >/dev/null 2>&1 \
+        || { DATA_GRANT_REASON=no_rvd; logger -t datalib "grant_data: rvd_* not loaded (source ratevalidity.sh first)" 2>/dev/null; return 1; }
+    [ -n "$DATA_IPT" ] || data_env_init
+    read -r _gup _gx < /proc/uptime; _gnow=${_gup%%.*}
+    $BB grep -q "^${_gm} " "$DATA_ACTIVE_FILE" 2>/dev/null && _glive=1
+
+    # G1: a MAC that is not running data has its frozen bucket judged now; the forfeit leaves REMAIN and TOTAL before the purchase is added
+    if [ "$_glive" = 0 ]; then
+        RVD_FORFEITED=0
+        rvd_resolve "$_gm" "$_gnow" || logger -t datalib "grant_data: rvd_resolve failed - forfeiture not applied, judged at the next resume" 2>/dev/null
+        _gf="${RVD_FORFEITED:-0}"; case "$_gf" in ''|*[!0-9]*) _gf=0 ;; esac
+    fi
+
+    # G2, G3: add the bytes, commit. A running MAC: the active row first (tmpfs, undone if the flash write fails), then DATA_FILE
+    _glm=data; _data_has_time_balance "$_gm" && _glm=time
+    _data_lock_held || { data_lock "${DATA_GRANT_POLLS:-20}" || { DATA_GRANT_REASON=lock; return 1; }; _tk=1; }
+    _gold=""; [ -f "$DATA_FILE" ] && _gold=$($BB grep "^${_gm} " "$DATA_FILE" 2>/dev/null | $BB head -n 1)
+    _gact=""; [ "$_glive" = 1 ] && _gact=$($BB grep "^${_gm} " "$DATA_ACTIVE_FILE" 2>/dev/null | $BB head -n 1)
+    _gnew=$(_data_credit_row "$_gm" "$_gb" "$_gf" "$_glm" "$_gold" "$_gact")
+    [ -n "$_gnew" ] || _gcr=1
+    if [ "$_gcr" = 0 ] && [ -n "$_gact" ]; then _data_active_add "$_gm" "$_gb" || _gcr=1; fi
+    if [ "$_gcr" = 0 ]; then
+        if ! { _data_file_stage_excl "$_gm" && printf '%s\n' "$_gnew" >> "${DATA_FILE}.tmp" && _data_file_commit; } 2>/dev/null; then
+            _gcr=1; $BB rm -f "${DATA_FILE}.tmp" 2>/dev/null
+            [ -n "$_gact" ] && _data_active_add "$_gm" "-$_gb"
+        fi
+    fi
+    _data_unlock_if "$_tk"
+    if [ "$_gcr" != 0 ]; then DATA_GRANT_REASON=commit; return 1; fi
+
+    # G4: merge the bucket (live when the MAC runs data, else frozen). No window: G1 already resolved, nothing more to do (5.3.3 item 3)
+    _gk=frozen; [ "$_glive" = 1 ] && _gk=live
+    case "$_ge" in *[!0]*) case "$_gv" in *[!0]*)
+        rvd_grant "$_gm" "$_ge" "$_gv" "$_gnow" "$_gk" || logger -t datalib "grant_data: rvd_grant failed - balance kept, window missing" 2>/dev/null ;;
+    esac ;; esac
+
+    # G5: only for RESUME on a MAC that was not running; may fail without undoing the credit
+    if [ "$_gmode" = RESUME ] && [ "$_glive" = 0 ]; then
+        data_start_mac "$_gm" || {
+            case "$DATA_GRANT_REASON" in no_class|whitelisted|rules) ;; *)       # the balance is credited and paused: only the three public reasons exist for that
+                logger -t datalib "grant_data: start failed ($DATA_GRANT_REASON) - balance credited, paused" 2>/dev/null; DATA_GRANT_REASON=rules ;; esac
+            return 1
+        }
+    fi
     return 0
 }
