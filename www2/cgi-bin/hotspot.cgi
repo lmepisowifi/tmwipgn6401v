@@ -56,7 +56,7 @@ elif [ "$_ACT_PRE" = "portal_css_save" ] || [ "$_ACT_PRE" = "portal_css_draft" ]
     # %-encoded). Anything cut short by this cap fails the css_len cross-check
     # in _pcss_read_post instead of being saved as a truncated stylesheet.
     [ "$CONTENT_LENGTH" -gt 61440   ] && CONTENT_LENGTH=61440
-elif [ "$_ACT_PRE" = "users_import" ]; then
+elif [ "$_ACT_PRE" = "users_import" ] || [ "$_ACT_PRE" = "data_import" ]; then
     # A url-encoded users.txt (colons/spaces expand to %XX) needs more room
     # than the default cap for any deployment beyond a handful of users.
     [ "$CONTENT_LENGTH" -gt 1048576  ] && CONTENT_LENGTH=1048576
@@ -603,6 +603,10 @@ bot_running() {
 
 esc_json() { printf '%s' "$1" | $BB sed 's/\\/\\\\/g; s/"/\\"/g'; }
 
+# True when a rate list has at least one token that sells something: PESO > 0 and
+# the amount (minutes or MB) > 0. This is what "enabled" means (GOAL.md 2, spec 5.1.2).
+rates_on() { printf '%s\n' "$1" | $BB tr ' ' '\n' | $BB awk -F: '$1 + 0 > 0 && $2 + 0 > 0 { f = 1 } END { exit !f }'; }
+
 # Resolve a wlan* netdev name to its WLAN(1)_MBSSIB_TBL row and report
 # whether wlanbasic has it disabled. Naming per lmehspt.sh/wan-repurpose.cgi:
 #   wlan0 / wlan1        → main AP   (idx 0)
@@ -737,10 +741,8 @@ if echo "$QS" | $BB grep -q "action=config_get"; then
     if [ "${DATA_RATES+x}" = x ]; then DR="$DATA_RATES"; else DR="$(read_lmehspt_var DATA_RATES)"; fi
     ASW="${AUTO_SWITCH:-$(read_lmehspt_var AUTO_SWITCH)}"
     ASW_BOOL="false"; [ "${ASW:-0}" = "1" ] && ASW_BOOL="true"
-    # "Enabled" = at least one token that sells something (GOAL.md 2, spec 5.1.2).
-    _rates_on() { printf '%s\n' "$1" | $BB tr ' ' '\n' | $BB awk -F: '$1 + 0 > 0 && $2 + 0 > 0 { f = 1 } END { exit !f }'; }
-    TIME_EN="false"; _rates_on "$CR" && TIME_EN="true"
-    DATA_EN="false"; _rates_on "$DR" && DATA_EN="true"
+    TIME_EN="false"; rates_on "$CR" && TIME_EN="true"
+    DATA_EN="false"; rates_on "$DR" && DATA_EN="true"
     CPSK="${COIN_PSK:-$(read_lmehspt_var COIN_PSK)}"
     CST="${COIN_STRIKE_THRESHOLD:-$(read_lmehspt_var COIN_STRIKE_THRESHOLD)}"
     CCD="${COIN_COOLDOWN:-$(read_lmehspt_var COIN_COOLDOWN)}"
@@ -1580,6 +1582,123 @@ if echo "$QS" | $BB grep -q "action=users_import"; then
 fi
 
 # ================================================================
+# GET ?action=data_export
+# The raw data balances (DATA_FILE: "MAC REMAIN TOTAL LASTMODE", one row per MAC)
+# as plain text, for a backup or a move to another box. A missing file is an
+# empty reply. Read-only and lock-free, like every list view: every writer
+# replaces the whole file with a mv. Note a running customer's REMAIN here is
+# the last flushed value (up to one flush interval old, spec 1.2 rule 4).
+# ================================================================
+if echo "$QS" | $BB grep -q "action=data_export"; then
+    printf "Status: 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
+    [ -f "${DATA_FILE:-$HDATA/data_balances.txt}" ] && $BB cat "${DATA_FILE:-$HDATA/data_balances.txt}" 2>/dev/null
+    exit 0
+fi
+
+# ================================================================
+# POST ?action=data_import   body: mode=overwrite|merge & data=<data_balances.txt text>
+# The data twin of users_import. Only well-formed rows are kept (a MAC, a
+# REMAIN > 0, a TOTAL that is not below it, a LASTMODE of time or data, else
+# data); last row per MAC wins; every row lands PAUSED. overwrite first pauses
+# every running data session (data_pause_all) and replaces the whole file;
+# merge pauses only the imported MACs that are running and replaces just
+# those rows. The imported balance replaces the old one, so the old expiring
+# bucket of those MACs is dropped (rvd_clear). Needs datalib.sh; without it the
+# answer is data_unavailable and nothing is touched.
+# ================================================================
+if echo "$QS" | $BB grep -q "action=data_import"; then
+    read -n "$CONTENT_LENGTH" POST_DATA
+
+    fget() {
+        printf '%s' "$POST_DATA" \
+            | $BB tr '&' '\n' \
+            | $BB grep "^$1=" \
+            | $BB sed 's/^[^=]*=//' \
+            | urldecode \
+            | head -1
+    }
+
+    MODE=$(fget mode | $BB tr -cd 'a-z')
+    case "$MODE" in overwrite|merge) ;; *) err_json "bad_mode" ;; esac
+
+    # data may be many lines: pulled out by hand, not through fget (first line only).
+    RAW=$(printf '%s' "$POST_DATA" | $BB tr '&' '\n' | $BB grep "^data=" | $BB sed 's/^data=//' | urldecode)
+    [ -z "$RAW" ] && err_json "no_data"
+
+    for _f in data_lock data_unlock _data_file_commit data_pause_all data_pause_mac; do
+        type "$_f" >/dev/null 2>&1 || err_json "data_unavailable"
+    done
+
+    IMPORT_TMP=$(mktemp /tmp/data_import.XXXXXX)
+    TOTAL_LINES=$(printf '%s\n' "$RAW" | $BB tr -d '\r' | $BB grep -c '[^[:space:]]')
+    printf '%s\n' "$RAW" | $BB tr -d '\r' | $BB awk '
+        {
+            mac = tolower($1)
+            if (mac !~ /^[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]$/) next
+            rem = $2; tot = $3; lm = $4
+            if (rem !~ /^[0-9]+$/ || length(rem) > 15) next
+            sub(/^0+/, "", rem); if (rem == "") next
+            if (tot !~ /^[0-9]+$/ || length(tot) > 15) tot = rem
+            else { sub(/^0+/, "", tot); if (tot == "" || tot + 0 < rem + 0) tot = rem }
+            if (lm != "time" && lm != "data") lm = "data"
+            val[mac] = mac " " rem " " tot " " lm
+        }
+        END { for (m in val) print val[m] }
+    ' > "$IMPORT_TMP"
+
+    IMPORTED_COUNT=$($BB grep -c '.' "$IMPORT_TMP" 2>/dev/null); [ -z "$IMPORTED_COUNT" ] && IMPORTED_COUNT=0
+    if [ "$IMPORTED_COUNT" -eq 0 ]; then
+        rm -f "$IMPORT_TMP"
+        err_json "no_valid_rows"
+    fi
+    SKIPPED_COUNT=$(( TOTAL_LINES - IMPORTED_COUNT )); [ "$SKIPPED_COUNT" -lt 0 ] && SKIPPED_COUNT=0
+
+    DF="${DATA_FILE:-$HDATA/data_balances.txt}"
+    # Refuse the whole import (touch nothing) if the existing file cannot be read.
+    if [ -f "$DF" ] && ! $BB cat "$DF" >/dev/null 2>&1; then
+        rm -f "$IMPORT_TMP"
+        logger -t lmehspt "data_balances.txt: refused import after read error - kept existing file" 2>/dev/null
+        err_json "read_error"
+    fi
+
+    # _lock for the mode changes, then DATA_LOCK for the file (order _lock, DATA_LOCK).
+    _lock
+    mkdir -p "$HDATA"
+    DROP_TMP=$(mktemp /tmp/data_import_drop.XXXXXX)
+    $BB awk '{ print $1 }' "$IMPORT_TMP" > "$DROP_TMP"
+    if [ "$MODE" = "overwrite" ]; then
+        [ -f "$DF" ] && $BB awk '{ print $1 }' "$DF" >> "$DROP_TMP"
+        data_pause_all
+    else
+        while read -r _dmac _; do
+            [ -n "$_dmac" ] || continue
+            [ -f "${DATA_ACTIVE_FILE:-/tmp/data_active.txt}" ] && $BB grep -q "^$_dmac " "${DATA_ACTIVE_FILE:-/tmp/data_active.txt}" && data_pause_mac "$_dmac"
+        done < "$IMPORT_TMP"
+    fi
+
+    data_lock
+    {
+        if [ "$MODE" = "merge" ] && [ -f "$DF" ]; then
+            $BB awk -v importf="$IMPORT_TMP" '
+                BEGIN { while ((getline line < importf) > 0) { split(line, a, " "); skip[a[1]] = 1 } }
+                { if (!($1 in skip)) print }
+            ' "$DF"
+        fi
+        $BB cat "$IMPORT_TMP"
+    } > "${DF}.tmp"
+    _data_file_commit
+    # The old expiring buckets belonged to the balances just replaced.
+    while read -r _dmac; do
+        [ -n "$_dmac" ] && rvd_clear "$_dmac"
+    done < "$DROP_TMP"
+    data_unlock
+    rm -f "$IMPORT_TMP" "$DROP_TMP"
+    _unlock
+
+    ok_json "{\"ok\":true,\"mode\":\"$MODE\",\"imported\":$IMPORTED_COUNT,\"skipped\":$SKIPPED_COUNT}"
+fi
+
+# ================================================================
 # GET ?action=whitelist_get
 # ================================================================
 if echo "$QS" | $BB grep -q "action=whitelist_get"; then
@@ -1634,10 +1753,51 @@ fi
 
 # ================================================================
 # GET ?action=vouchers_get
+# One voucher_parse_stream pass over the whole file (datalib.sh, spec 6.1): the
+# list shows exactly what the portal would accept. Time rows keep today's
+# {"code","duration"} shape; a row with a use-by window adds validity_min; data
+# rows add type and amount_mb; a row the portal would refuse is listed with
+# "bad":"<reason>" so the admin can find and delete it (rows whose code has
+# unsafe characters are left out, their code cannot be echoed). "type":"time"
+# is added to time rows only when the data feature is visible to the admin
+# (a data rate is configured, a data file exists, or the list holds a data row),
+# so a time-only install keeps getting today's reply byte for byte. Without
+# datalib.sh (a partial update) the old loop below runs unchanged.
 # ================================================================
 if echo "$QS" | $BB grep -q "action=vouchers_get"; then
     OUT="["; SEP=""
     if [ -f "$VOUCHER_FILE" ]; then
+      if type voucher_parse_stream >/dev/null 2>&1; then
+        VOUT=$(voucher_parse_stream < "$VOUCHER_FILE")
+        V_VIS=0
+        if [ -f "${DATA_FILE:-$HDATA/data_balances.txt}" ] || [ -f "${DATA_ACTIVE_FILE:-/tmp/data_active.txt}" ]; then
+            V_VIS=1
+        elif printf '%s\n' "$VOUT" | $BB grep -q '^1 [^ ]* data '; then
+            V_VIS=1
+        else
+            load_coin_env
+            if [ "${DATA_RATES+x}" = x ]; then V_DR="$DATA_RATES"; else V_DR="$(read_lmehspt_var DATA_RATES)"; fi
+            rates_on "$V_DR" && V_VIS=1
+        fi
+        while read -r _vok _vcode _va _vb _vc _vd _ve _vf; do
+            [ -n "$_vok" ] || continue
+            if [ "$_vok" = "1" ]; then
+                # _va type, _vb seconds, _vc MB, _vd bytes, _ve window (minutes), _vf legacy epoch
+                _vj="{\"code\":\"$_vcode\",\"duration\":$_vb"
+                [ "$V_VIS" = "1" ] && _vj="$_vj,\"type\":\"$_va\""
+                [ "$_va" = "data" ] && _vj="$_vj,\"amount_mb\":$_vc"
+                [ "$_ve" != "0" ] && _vj="$_vj,\"validity_min\":$_ve"
+                _vj="$_vj}"
+            else
+                [ "$_va" = "code" ] && continue
+                _vj="{\"code\":\"$_vcode\",\"duration\":0,\"bad\":\"$_va\"}"
+            fi
+            OUT="${OUT}${SEP}${_vj}"
+            SEP=","
+        done <<EOT
+$VOUT
+EOT
+      else
         # Voucher format is now just: CODE DURATION (expiry removed).
         # Skip comment/blank lines and any row with a non-numeric duration
         # so the emitted JSON is always valid.
@@ -1647,12 +1807,21 @@ if echo "$QS" | $BB grep -q "action=vouchers_get"; then
             OUT="${OUT}${SEP}{\"code\":\"$code\",\"duration\":$duration}"
             SEP=","
         done < "$VOUCHER_FILE"
+      fi
     fi
     ok_json "{\"ok\":true,\"vouchers\":${OUT}]}"
 fi
 
 # ================================================================
 # POST ?action=voucher_add  body: code=XX&duration=3600
+#                           or  code=XX&type=data&amount=<MB>[&validity=<minutes>]
+# type time (default): "CODE DUR" exactly as before, plus " validity_min=M" when a
+# use-by window (minutes after redemption) is given. type data: "CODE 0 type=data
+# amount_mb=N[ validity_min=M]" (field 2 is 0 on purpose: an older login.sh reads it
+# as seconds). The checks are the parser's own (spec 6.1.1), so an admin can never
+# write a row the portal refuses; amount and validity are REJECTED, never reduced
+# (1.5 must not become 15). A data voucher is accepted whether or not a data rate
+# exists. This action never calls rv_* / rvd_*: redemption applies the numbers.
 # ================================================================
 if echo "$QS" | $BB grep -q "action=voucher_add"; then
     read -n "$CONTENT_LENGTH" POST_DATA
@@ -1660,24 +1829,49 @@ if echo "$QS" | $BB grep -q "action=voucher_add"; then
     # so they're safe in the grep regex / file write and never break the row.
     CODE=$(printf '%s' "$POST_DATA" | $BB sed -n 's/.*code=\([^&]*\).*/\1/p'     | urldecode | $BB tr 'a-z' 'A-Z' | $BB tr -cd 'A-Z0-9')
     DUR=$( printf '%s' "$POST_DATA" | $BB sed -n 's/.*duration=\([^&]*\).*/\1/p' | $BB tr -cd '0-9')
+    # The new fields use an ANCHORED extractor ("x_amount=" can never be read as "amount=").
+    _vfield() { printf '%s' "$POST_DATA" | $BB tr '&' '\n' | $BB grep "^$1=" | $BB sed 's/^[^=]*=//' | head -1; }
+    V_TYPE_SET=0; printf '%s' "$POST_DATA" | $BB tr '&' '\n' | $BB grep -q '^type=' && V_TYPE_SET=1
+    V_TYPE=$(_vfield type); V_AMT=$(_vfield amount); V_VAL=$(_vfield validity)
     [ -z "$CODE" ] && err_json "missing_code"
-    [ -z "$DUR"  ] && err_json "missing_duration"
+    V_KIND="time"
+    if [ "$V_TYPE_SET" = "1" ]; then
+        case "$V_TYPE" in time) ;; data) V_KIND="data" ;; *) err_json "bad_type" ;; esac
+    fi
+    if [ "$V_KIND" = "time" ]; then
+        [ -z "$DUR" ] && err_json "missing_duration"
+        _vd=$(printf '%s' "$DUR" | $BB sed 's/^0*//')
+        { [ -z "$_vd" ] || [ "${#_vd}" -gt 9 ]; } && err_json "bad_duration"
+    else
+        [ -z "$V_AMT" ] && err_json "missing_amount"
+        case "$V_AMT" in *[!0-9]*) err_json "bad_amount" ;; esac
+        _va=$(printf '%s' "$V_AMT" | $BB sed 's/^0*//')
+        { [ -z "$_va" ] || [ "${#_va}" -gt 6 ]; } && err_json "bad_amount"
+    fi
+    case "$V_VAL" in *[!0-9]*) err_json "bad_validity" ;; esac
+    _vv=$(printf '%s' "$V_VAL" | $BB sed 's/^0*//')
+    [ "${#_vv}" -gt 6 ] && err_json "bad_validity"
+    if [ "$V_KIND" = "data" ]; then V_ROW="$CODE 0 type=data amount_mb=$_va"; else V_ROW="$CODE $DUR"; fi
+    [ -n "$_vv" ] && V_ROW="$V_ROW validity_min=$_vv"
     mkdir -p "$HDATA"; touch "$VOUCHER_FILE"
     # Locked: login.sh's redemption path takes this same lock before it
     # touches VOUCHER_FILE. Without taking it here too, an admin add landing
     # mid-redemption is a lost-update race - both sides read the pre-change
     # file, so whichever mv() lands second silently reverts the other's
     # change (e.g. resurrecting a code a customer just redeemed).
+    # Staged BESIDE the file (flash, like voucher_del and login.sh), not in
+    # /tmp: the mv is then a rename, not a copy and a delete (spec 6.3.1, O6-1).
     _lock
     VCH_RC=0
-    $BB grep -v "^$CODE " "$VOUCHER_FILE" > /tmp/vch_add.tmp 2>/dev/null || VCH_RC=$?
+    $BB grep -v "^$CODE " "$VOUCHER_FILE" > "${VOUCHER_FILE}.tmp" 2>/dev/null || VCH_RC=$?
     if [ "$VCH_RC" -gt 1 ]; then
-        rm -f /tmp/vch_add.tmp 2>/dev/null
+        rm -f "${VOUCHER_FILE}.tmp" 2>/dev/null
         logger -t lmehspt "vouchers.txt: refused overwrite after read error (rc=$VCH_RC) - kept existing file" 2>/dev/null
         err_json "read_error"
     fi
-    echo "$CODE $DUR" >> /tmp/vch_add.tmp
-    $BB mv /tmp/vch_add.tmp "$VOUCHER_FILE"
+    echo "$V_ROW" >> "${VOUCHER_FILE}.tmp"
+    $BB mv "${VOUCHER_FILE}.tmp" "$VOUCHER_FILE"
+    $BB chmod 600 "$VOUCHER_FILE" 2>/dev/null
     sync
     _unlock
     ok_json "{\"ok\":true,\"code\":\"$CODE\"}"
