@@ -1049,6 +1049,18 @@ if echo "$QS" | $BB grep -q "action=hotspot_stop"; then
     save_coin_env_var "HOTSPOT_ENABLED" "0"
     set_globals_var   "HOTSPOT_ENABLED" "0"
 
+    # Data sessions (spec 2.6, 3.7, D-34): while the counters still exist, snapshot every
+    # running data client, flush the balances to flash and stop the meter. The rows of
+    # DATA_ACTIVE_FILE are KEPT: the sessions resume with the hotspot. Taken with _lock (the
+    # wait is bounded: _lock steals a dead holder's lock at once and any lock after 30 s) and
+    # data_stop_prepare does its own bounded wait for DATA_LOCK; the stop goes on regardless.
+    # Only when a data session is running, so a time-only Stop is exactly what it was.
+    if type data_stop_prepare >/dev/null 2>&1 && [ -s "${DATA_ACTIVE_FILE:-/tmp/data_active.txt}" ]; then
+        _lock
+        data_stop_prepare >/dev/null 2>&1
+        _unlock
+    fi
+
     # Kill watchdog
     if [ -f /tmp/hotspot_watchdog.pid ]; then
         kill -9 "$(cat /tmp/hotspot_watchdog.pid)" 2>/dev/null
@@ -1427,11 +1439,33 @@ if echo "$QS" | $BB grep -q "action=remove_user"; then
     _lock
     [ -f "$SESSION_DATA" ] && { $BB grep -v "^$MAC " "$SESSION_DATA" > /tmp/rm_s.tmp; $BB mv /tmp/rm_s.tmp "$SESSION_DATA"; }
     _users_file_stage_excl "$MAC" && _users_file_commit
+
+    # Data balance (spec 2.6): the user's data rows go too, with NO snapshot: the balance is
+    # being destroyed. Active row first, then the balance, then the expiring bucket, so a cut
+    # in between never leaves a running session without a balance (I-3). Under _lock (held) and
+    # DATA_LOCK. Skipped entirely when no data file exists: a time-only install is untouched.
+    _RM_DAF="${DATA_ACTIVE_FILE:-/tmp/data_active.txt}"; _RM_DF="${DATA_FILE:-$HDATA/data_balances.txt}"
+    if type data_lock >/dev/null 2>&1 && { [ -f "$_RM_DAF" ] || [ -f "$_RM_DF" ] || [ -f "${RVD_FROZEN_FILE:-$HDATA/rate_validity_data.txt}" ]; }; then
+        data_lock
+        if [ -f "$_RM_DAF" ]; then
+            _RM_RC=0
+            $BB grep -v "^$MAC " "$_RM_DAF" > "${_RM_DAF}.tmp" 2>/dev/null || _RM_RC=$?
+            if [ "$_RM_RC" -gt 1 ]; then rm -f "${_RM_DAF}.tmp" 2>/dev/null; else $BB mv "${_RM_DAF}.tmp" "$_RM_DAF"; fi
+        fi
+        if [ -f "$_RM_DF" ] && type _data_file_stage_excl >/dev/null 2>&1; then
+            _data_file_stage_excl "$MAC" && _data_file_commit
+        fi
+        rvd_clear "$MAC"
+        data_unlock
+    fi
     _unlock
 
     # Revoke internet access (no-op if already paused/removed)
     iptables -t nat    -D HOTSPOT     -m mac --mac-source "$MAC" -j RETURN 2>/dev/null
     iptables -t filter -D HOTSPOT_FWD -m mac --mac-source "$MAC" -j ACCEPT 2>/dev/null
+    # A client that was running data keeps its QoS class, exactly as a removed time client does:
+    # this CGI never calls del_user_qos, and D-36 (A-29) leaves the class in place on every data
+    # pause too. Its two iptables rules went with the lines above.
 
     # Clean up auxiliary files
     [ -f "$RM_ACTIVITY" ]         && { $BB grep -v "^$MAC " "$RM_ACTIVITY"         > /tmp/rm_a.tmp 2>/dev/null; $BB mv /tmp/rm_a.tmp "$RM_ACTIVITY"; }
@@ -1720,6 +1754,13 @@ if echo "$QS" | $BB grep -q "action=whitelist_add"; then
     read -n "$CONTENT_LENGTH" POST_DATA
     MAC=$(printf '%s' "$POST_DATA" | $BB sed -n 's/.*mac=\([^&]*\).*/\1/p' | urldecode | $BB tr 'A-Z' 'a-z' | $BB tr -cd 'a-f0-9')
     [ -z "$MAC" ] && err_json "missing_mac"
+    # A MAC that is running data has a DATA_ACTIVE_FILE row. A whitelist rule identical to its
+    # session rule would make an iptables -D remove the SESSION's ACCEPT rule and its byte counter
+    # (spec 2.6, E finding 3), so refuse: the admin kicks the client first.
+    if [ -f "${DATA_ACTIVE_FILE:-/tmp/data_active.txt}" ]; then
+        _WL_COLON=$(printf '%s' "$MAC" | $BB sed 's/\(..\)\(..\)\(..\)\(..\)\(..\)\(..\)/\1:\2:\3:\4:\5:\6/')
+        $BB grep -q "^$_WL_COLON " "${DATA_ACTIVE_FILE:-/tmp/data_active.txt}" 2>/dev/null && err_json "session_active"
+    fi
     mkdir -p "$HDATA"; touch "$WHITELIST_FILE"
     $BB grep -qi "^${MAC}$" "$WHITELIST_FILE" || echo "$MAC" >> "$WHITELIST_FILE"
     RAW_MAC=$(printf '%s' "$MAC" | $BB sed 's/\(..\)\(..\)\(..\)\(..\)\(..\)\(..\)/\1:\2:\3:\4:\5:\6/')
@@ -1735,6 +1776,13 @@ if echo "$QS" | $BB grep -q "action=whitelist_del"; then
     read -n "$CONTENT_LENGTH" POST_DATA
     MAC=$(printf '%s' "$POST_DATA" | $BB sed -n 's/.*mac=\([^&]*\).*/\1/p' | urldecode | $BB tr 'A-Z' 'a-z' | $BB tr -cd 'a-f0-9')
     [ -z "$MAC" ] && err_json "missing_mac"
+    # A MAC that is running data has a DATA_ACTIVE_FILE row. A whitelist rule identical to its
+    # session rule would make an iptables -D remove the SESSION's ACCEPT rule and its byte counter
+    # (spec 2.6, E finding 3), so refuse: the admin kicks the client first.
+    if [ -f "${DATA_ACTIVE_FILE:-/tmp/data_active.txt}" ]; then
+        _WL_COLON=$(printf '%s' "$MAC" | $BB sed 's/\(..\)\(..\)\(..\)\(..\)\(..\)\(..\)/\1:\2:\3:\4:\5:\6/')
+        $BB grep -q "^$_WL_COLON " "${DATA_ACTIVE_FILE:-/tmp/data_active.txt}" 2>/dev/null && err_json "session_active"
+    fi
     if [ -f "$WHITELIST_FILE" ]; then
         WL_RC=0
         $BB grep -iv "^${MAC}$" "$WHITELIST_FILE" > /tmp/wl_del.tmp 2>/dev/null || WL_RC=$?
