@@ -520,7 +520,7 @@ cfg_val_ok() {
             printf '%s' "$2" | $BB grep -qE '^[0-9]{1,7}$' ;;
         NODEMCU_PORT|PORTAL_PORT)
             printf '%s' "$2" | $BB grep -qE '^[0-9]{1,5}$' && [ "$2" -ge 1 ] && [ "$2" -le 65535 ] ;;
-        AUTO_PAUSE_ENABLED|AUTO_RESUME_ENABLED|RELOAD_AFTER_TIME_ADDED_ENABLED|EQUAL_SHARING_ENABLED|NODEMCU_1_ENABLED)
+        AUTO_PAUSE_ENABLED|AUTO_RESUME_ENABLED|RELOAD_AFTER_TIME_ADDED_ENABLED|EQUAL_SHARING_ENABLED|NODEMCU_1_ENABLED|AUTO_SWITCH)
             [ "$2" = "0" ] || [ "$2" = "1" ] ;;
         QOS_QDISC)
             # Strict enum: this lands in lmehspt.sh / globals.env / coin_config.env.
@@ -533,6 +533,15 @@ cfg_val_ok() {
             # "PESO:MINUTES" or "PESO:MINUTES:VALIDITY", space separated. Also
             # echoed raw into JSON that the unauthenticated portal reads.
             printf '%s' "$2" | $BB grep -qE '^[0-9.]+(:[0-9.]+){1,2}( [0-9.]+(:[0-9.]+){1,2})*$' ;;
+        DATA_RATES)
+            # "PESO:MB" or "PESO:MB:VALIDITY_MIN", space separated (spec 5.1.1). Same shape as
+            # COIN_RATES but integer pesos, MB may carry up to 6 decimals, validity is integer
+            # minutes. The caps (6 digits each) are the ones of an amount_mb / validity_min voucher
+            # token (spec 6.1.1), so every byte count stays exact in awk. Also echoed raw into
+            # JSON that the unauthenticated portal reads, so nothing outside this alphabet.
+            printf '%s' "$2" | $BB grep -qE '^[0-9]{1,6}:[0-9]{1,6}(\.[0-9]{1,6})?(:[0-9]{1,6})?( [0-9]{1,6}:[0-9]{1,6}(\.[0-9]{1,6})?(:[0-9]{1,6})?)*$' || return 1
+            # A tier that would sell nothing is rejected, not skipped (a regex cannot test a number).
+            printf '%s\n' "$2" | $BB tr ' ' '\n' | $BB awk -F: '{ if ($1 + 0 <= 0 || $2 + 0 <= 0) bad = 1 } END { exit bad }' ;;
         NODEMCU_1_TITLE)
             [ "${#2}" -le 64 ] ;;
         COIN_PSK)
@@ -721,7 +730,17 @@ if echo "$QS" | $BB grep -q "action=config_get"; then
     NEN="${NODEMCU_1_ENABLED:-$(read_lmehspt_var NODEMCU_1_ENABLED)}"
     NEN_BOOL="true"; [ "${NEN:-1}" = "0" ] && NEN_BOOL="false"
     CT="${COIN_TIMEOUT:-$(read_lmehspt_var COIN_TIMEOUT)}"
-    CR="${COIN_RATES:-$(read_lmehspt_var COIN_RATES)}"
+    # A rate list may be legitimately EMPTY (data-only or time-only operation, spec 1.7): when the
+    # key is present in coin_config.env, even empty, it is the answer; only a missing key falls
+    # back to the stored default (a cleared list must not resurrect the shipped time rates).
+    if [ "${COIN_RATES+x}" = x ]; then CR="$COIN_RATES"; else CR="$(read_lmehspt_var COIN_RATES)"; fi
+    if [ "${DATA_RATES+x}" = x ]; then DR="$DATA_RATES"; else DR="$(read_lmehspt_var DATA_RATES)"; fi
+    ASW="${AUTO_SWITCH:-$(read_lmehspt_var AUTO_SWITCH)}"
+    ASW_BOOL="false"; [ "${ASW:-0}" = "1" ] && ASW_BOOL="true"
+    # "Enabled" = at least one token that sells something (GOAL.md 2, spec 5.1.2).
+    _rates_on() { printf '%s\n' "$1" | $BB tr ' ' '\n' | $BB awk -F: '$1 + 0 > 0 && $2 + 0 > 0 { f = 1 } END { exit !f }'; }
+    TIME_EN="false"; _rates_on "$CR" && TIME_EN="true"
+    DATA_EN="false"; _rates_on "$DR" && DATA_EN="true"
     CPSK="${COIN_PSK:-$(read_lmehspt_var COIN_PSK)}"
     CST="${COIN_STRIKE_THRESHOLD:-$(read_lmehspt_var COIN_STRIKE_THRESHOLD)}"
     CCD="${COIN_COOLDOWN:-$(read_lmehspt_var COIN_COOLDOWN)}"
@@ -821,7 +840,11 @@ if echo "$QS" | $BB grep -q "action=config_get"; then
 \"free_wifi_claims\":$FW_CLAIMS,
 \"hwnat_state\":\"$HWV\",
 \"internet_up\":$INET_UP,
-\"hotspot_running\":$HSP_RUNNING}"
+\"hotspot_running\":$HSP_RUNNING,
+\"data_rates\":\"$(esc_json "$DR")\",
+\"time_enabled\":$TIME_EN,
+\"data_enabled\":$DATA_EN,
+\"auto_switch\":$ASW_BOOL}"
 fi
 
 # ================================================================
@@ -854,12 +877,21 @@ if echo "$QS" | $BB grep -q "action=config_set"; then
     # Validate EVERY submitted field before writing ANY of them: a bad value
     # must not leave the three config files half-updated, and none of these
     # values may reach a root-sourced file unchecked (see env_val_safe above).
-    for _m in GLOBAL_RATE:global_rate PER_USER_RATE:per_user_rate PER_USER_BURST:per_user_burst UNAUTH_RATE:unauth_rate INACTIVITY_TIMEOUT:inactivity_timeout AUTO_PAUSE_ENABLED:auto_pause_enabled AUTO_RESUME_ENABLED:auto_resume_enabled RELOAD_AFTER_TIME_ADDED_ENABLED:reload_after_time_added EQUAL_SHARING_ENABLED:equal_sharing_enabled QOS_QDISC:qos_qdisc NODEMCU_IP:nodemcu_ip NODEMCU_MAC:nodemcu_mac NODEMCU_PORT:nodemcu_port NODEMCU_1_TITLE:nodemcu_1_title NODEMCU_1_ENABLED:nodemcu_1_enabled COIN_TIMEOUT:coin_timeout COIN_RATES:coin_rates COIN_PSK:coin_psk COIN_STRIKE_THRESHOLD:coin_strike_threshold COIN_COOLDOWN:coin_cooldown VOUCHER_STRIKE_THRESHOLD:voucher_strike_threshold VOUCHER_COOLDOWN:voucher_cooldown PORTAL_IP:portal_ip PORTAL_PORT:portal_port; do
+    for _m in GLOBAL_RATE:global_rate PER_USER_RATE:per_user_rate PER_USER_BURST:per_user_burst UNAUTH_RATE:unauth_rate INACTIVITY_TIMEOUT:inactivity_timeout AUTO_PAUSE_ENABLED:auto_pause_enabled AUTO_RESUME_ENABLED:auto_resume_enabled RELOAD_AFTER_TIME_ADDED_ENABLED:reload_after_time_added EQUAL_SHARING_ENABLED:equal_sharing_enabled QOS_QDISC:qos_qdisc NODEMCU_IP:nodemcu_ip NODEMCU_MAC:nodemcu_mac NODEMCU_PORT:nodemcu_port NODEMCU_1_TITLE:nodemcu_1_title NODEMCU_1_ENABLED:nodemcu_1_enabled COIN_TIMEOUT:coin_timeout COIN_RATES:coin_rates COIN_PSK:coin_psk COIN_STRIKE_THRESHOLD:coin_strike_threshold COIN_COOLDOWN:coin_cooldown VOUCHER_STRIKE_THRESHOLD:voucher_strike_threshold VOUCHER_COOLDOWN:voucher_cooldown PORTAL_IP:portal_ip PORTAL_PORT:portal_port DATA_RATES:data_rates; do
         _k=${_m%%:*}; _f=${_m#*:}
         _v=$(fget "$_f")
         [ -z "$_v" ] && continue
         cfg_val_ok "$_k" "$_v" || err_json "invalid_$_f"
     done
+
+    # Clearing a rate list (spec 2.6, S2-6): X_clear=1 writes an EMPTY list to all three stores
+    # (apply_if skips empty values, so an empty field alone can never clear anything). The matching
+    # rate field must then be absent or empty. Checked before anything is written.
+    _CLR_C=$(fget coin_rates_clear); _CLR_D=$(fget data_rates_clear)
+    case "$_CLR_C" in ""|0|1) ;; *) err_json "invalid_coin_rates_clear" ;; esac
+    case "$_CLR_D" in ""|0|1) ;; *) err_json "invalid_data_rates_clear" ;; esac
+    if [ "$_CLR_C" = "1" ] && [ -n "$(fget coin_rates)" ]; then err_json "conflicting_rates"; fi
+    if [ "$_CLR_D" = "1" ] && [ -n "$(fget data_rates)" ]; then err_json "conflicting_rates"; fi
 
     # Capture old NodeMCU values before overwriting so we can detect a change
     OLD_NIP=$(read_lmehspt_var NODEMCU_IP)
@@ -890,6 +922,13 @@ if echo "$QS" | $BB grep -q "action=config_set"; then
     apply_if "VOUCHER_COOLDOWN"    "$(fget voucher_cooldown)"
     apply_if "PORTAL_IP"           "$(fget portal_ip)"
     apply_if "PORTAL_PORT"         "$(fget portal_port)"
+    apply_if "DATA_RATES"          "$(fget data_rates)"
+    if [ "$_CLR_C" = "1" ]; then
+        save_coin_env_var "COIN_RATES" ""; set_lmehspt_var "COIN_RATES" ""; set_globals_var "COIN_RATES" ""
+    fi
+    if [ "$_CLR_D" = "1" ]; then
+        save_coin_env_var "DATA_RATES" ""; set_lmehspt_var "DATA_RATES" ""; set_globals_var "DATA_RATES" ""
+    fi
 
     # Restart DHCP when the NodeMCU static-lease entry changed OR it was
     # enabled/disabled — start_dhcp() in lmehspt.sh bakes NODEMCU_IP/MAC (and
@@ -937,7 +976,14 @@ if echo "$QS" | $BB grep -q "action=config_set"; then
         # on Guard 2's own on-demand ping-and-retry.
         ping -c 1 -W 1 "$NEW_NIP" >/dev/null 2>&1
     fi
-    touch /tmp/hotspot_qos_reload
+    # A QoS reload rebuilds every class and so destroys the per-client byte counters the data
+    # meter reads (spec 3.7). Rate lists never touch QoS, so a save that carries nothing but rate
+    # lists must not trigger one (spec 2.6, C group 1 change 5).
+    if printf '%s' "$POST_DATA" | $BB tr '&' '\n' \
+        | $BB grep -v -E '^(coin_rates|data_rates|coin_rates_clear|data_rates_clear)=' \
+        | $BB grep -q '^[^=][^=]*=.'; then
+        touch /tmp/hotspot_qos_reload
+    fi
     ok_json "{\"ok\":true}"
 fi
 
@@ -2313,6 +2359,26 @@ if echo "$QS" | $BB grep -q "action=lan_isolate_set"; then
         set_globals_var   "LAN_ISOLATE" "0"
         ok_json '{"ok":true,"lan_isolate":false}'
     fi
+fi
+
+# ================================================================
+# POST ?action=auto_switch_set   body: enabled=1|0
+# Global auto-switch between time and data when the active balance runs out (GOAL.md 4,
+# spec 2.6). Its own action, not part of config_set, so the Hotspot page saves it at once;
+# accepted even when only one rate type exists (inert then). Same three stores as every toggle.
+# ================================================================
+if echo "$QS" | $BB grep -q "action=auto_switch_set"; then
+    read -n "${CONTENT_LENGTH:-0}" POST_DATA
+    VAL=$(printf '%s' "$POST_DATA" | $BB tr '&' '\n' | $BB grep '^enabled=' | $BB sed 's/^enabled=//' | head -1)
+    case "$VAL" in
+        1|0)
+            save_coin_env_var "AUTO_SWITCH" "$VAL"
+            set_lmehspt_var   "AUTO_SWITCH" "$VAL"
+            set_globals_var   "AUTO_SWITCH" "$VAL"
+            if [ "$VAL" = "1" ]; then ok_json '{"ok":true,"auto_switch":true}'; else ok_json '{"ok":true,"auto_switch":false}'; fi
+            ;;
+        *) err_json "bad_value" ;;
+    esac
 fi
 
 # ================================================================
