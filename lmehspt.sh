@@ -3202,6 +3202,9 @@ apply_portal_ip_change() {
     local old_ip="${3:-$PORTAL_IP}" old_port="${4:-$PORTAL_PORT}"
     local old_subnet new_subnet _pb
 
+    # Data-based rates (spec 3.7): steps 4 to 6 flush HOTSPOT_FWD, which destroys every per-MAC upload counter. Hold, snapshot and flush first.
+    data_bracket_begin
+
     old_subnet=$(cat /tmp/hotspot_subnet.mark 2>/dev/null)
     [ -z "$old_subnet" ] && old_subnet=$(printf '%s' "$old_ip" | $BB sed 's/\.[^.]*$/.0\/24/')
     new_subnet=$(printf '%s' "$new_ip" | $BB sed 's/\.[^.]*$/.0\/24/')
@@ -3272,6 +3275,10 @@ apply_portal_ip_change() {
 
     # 10. Refresh coin_config.env so coin.sh picks up new IP
     write_coin_config
+
+    # Data-based rates: restore_fw_sessions above re-inserted the rules of the running data sessions; only the upload counters restarted.
+    # The meter re-reads the new portal /24 from the config just written (the bracket's end asks it to).
+    data_bracket_end ul
 }
 
 
@@ -3571,8 +3578,10 @@ fi
         # the repurpose-as-WAN feature is active).
         if [ -f /tmp/hotspot_qos_reload ]; then
             rm -f /tmp/hotspot_qos_reload
+            data_bracket_begin      # spec 3.7: every 2:CID class is rebuilt, so download counters restart
             setup_qos
             restore_qos_sessions
+            data_bracket_end dl
         fi
 
         # Portal IP/port change requested by hotspot.cgi (ifaces_set action).
@@ -3662,10 +3671,12 @@ fi
         # Re-evaluate upstream interface (repurpose may have been toggled)
         _new_wan=$(resolve_wan_int)
         if [ "$_new_wan" != "$WAN_INT" ]; then
+            data_bracket_begin      # spec 3.7: before the first destructive line
             tc qdisc del dev "$WAN_INT" root 2>/dev/null
             WAN_INT="$_new_wan"
             setup_qos
             restore_qos_sessions
+            data_bracket_end dl
         fi
 
         # Upload shaper interface: a vendor WAN profile can come up, go away or
@@ -3678,8 +3689,10 @@ fi
             _qos_prev="$QOS_WAN_INT:$QOS_WAN_SHARED"
             set_qos_wan_int
             if [ "$QOS_WAN_INT:$QOS_WAN_SHARED" != "$_qos_prev" ]; then
+                data_bracket_begin  # spec 3.7: the whole QoS tree is rebuilt, and this needs no admin action
                 setup_qos
                 restore_qos_sessions
+                data_bracket_end dl
             fi
         fi
 
