@@ -1454,15 +1454,26 @@ ensure_port80_clear() {
 }
 
 restore_fw_sessions() {
-    [ -f "$SESSION_FILE" ] || return
-    local NOW
+    [ -f "$SESSION_FILE" ] || [ -s "$DATA_ACTIVE_FILE" ] || return
+    local NOW _sf="$SESSION_FILE" _dcid _dul _ddl _drem _drest
+    [ -f "$_sf" ] || _sf=/dev/null
     NOW=$($BB awk '{print int($1)}' /proc/uptime)
     while read -r mac expiry total; do
         [ -n "$mac" ] && [ -n "$expiry" ] || continue
         [ "$expiry" -gt "$NOW" ] || continue
         iptables -t nat -I HOTSPOT 1 -m mac --mac-source "$mac" -j RETURN 2>/dev/null
         iptables -t filter -I HOTSPOT_FWD 1 -m mac --mac-source "$mac" -j ACCEPT 2>/dev/null
-    done < "$SESSION_FILE"
+    done < "$_sf"
+    # Running data sessions (spec 8.1 row 5): the same two rules. A row at REMAIN 0 is an exhausted client whose rules the cut-off removed (D-35):
+    # re-adding them here would re-open it, so it is skipped. The rebuild brackets re-base the counters afterwards (data_rebase_all).
+    if [ -s "$DATA_ACTIVE_FILE" ]; then
+        while read -r mac _dcid _dul _ddl _drem _drest; do
+            [ -n "$mac" ] && [ -n "$_drem" ] || continue
+            [ "$_drem" = "0" ] && continue
+            iptables -t nat -I HOTSPOT 1 -m mac --mac-source "$mac" -j RETURN 2>/dev/null
+            iptables -t filter -I HOTSPOT_FWD 1 -m mac --mac-source "$mac" -j ACCEPT 2>/dev/null
+        done < "$DATA_ACTIVE_FILE"
+    fi
 }
 
 setup_whitelist() {
@@ -1797,7 +1808,7 @@ _qos_add_leaf() {
 # normal borrowing still lets a lone active client reach the full global
 # rate whenever the other shares are idle.
 _qos_equal_share_kbit() {
-    local n=0 global_kbit share NOW mac expiry _rest
+    local n=0 global_kbit share NOW mac expiry _rest _dcid _dul _ddl _drem
     if [ -f "$SESSION_FILE" ]; then
         NOW=$($BB awk '{print int($1)}' /proc/uptime)
         while read -r mac expiry _rest; do
@@ -1805,6 +1816,14 @@ _qos_equal_share_kbit() {
             [ "$expiry" -gt "$NOW" ] || continue
             n=$(( n + 1 ))
         done < "$SESSION_FILE"
+    fi
+    # Running data sessions count too (spec 8.1 row 6). A MAC is never in both files, so nothing is counted twice; an exhausted row (REMAIN 0) is cut.
+    if [ -s "$DATA_ACTIVE_FILE" ]; then
+        while read -r mac _dcid _dul _ddl _drem _rest; do
+            [ -n "$mac" ] && [ -n "$_drem" ] || continue
+            [ "$_drem" = "0" ] && continue
+            n=$(( n + 1 ))
+        done < "$DATA_ACTIVE_FILE"
     fi
     [ "$n" -lt 1 ] && n=1
     global_kbit=$(_rate_to_kbit "$(_norm_rate "$GLOBAL_RATE")")
@@ -1822,8 +1841,9 @@ _qos_equal_share_kbit() {
 # No-op unless Equal Bandwidth Sharing is enabled.
 qos_rebalance_equal_share() {
     case "${EQUAL_SHARING_ENABLED:-0}" in 1|yes|true) ;; *) return ;; esac
-    [ -f "$SESSION_FILE" ] || return
-    local NOW mac expiry _rest ip cid share batch="" use_batch=0
+    [ -f "$SESSION_FILE" ] || [ -s "$DATA_ACTIVE_FILE" ] || return
+    local NOW mac expiry _rest ip cid share batch="" use_batch=0 _sf="$SESSION_FILE" _dul _ddl _drem
+    [ -f "$_sf" ] || _sf=/dev/null
     share="$(_qos_equal_share_kbit)kbit"
     NOW=$($BB awk '{print int($1)}' /proc/uptime)
     _tc_batch_ok && use_batch=1
@@ -1842,7 +1862,22 @@ class change dev $HOTSPOT_BR classid 2:$cid htb rate $share ceil $GLOBAL_RATE bu
             tc class change dev $QOS_WAN_INT    classid 1:$cid htb rate $share ceil $GLOBAL_RATE burst $PER_USER_BURST quantum 1500 2>/dev/null
             tc class change dev $HOTSPOT_BR classid 2:$cid htb rate $share ceil $GLOBAL_RATE burst $PER_USER_BURST quantum 1500 2>/dev/null
         fi
-    done < "$SESSION_FILE"
+    done < "$_sf"
+    # Running data sessions (spec 8.1 row 6). The class id is field 2 of the row (the meter keeps it current), so no ip lookup is needed.
+    if [ -s "$DATA_ACTIVE_FILE" ]; then
+        while read -r mac cid _dul _ddl _drem _rest; do
+            [ -n "$mac" ] && [ -n "$cid" ] && [ -n "$_drem" ] || continue
+            [ "$_drem" = "0" ] && continue
+            if [ "$use_batch" = "1" ]; then
+                batch="${batch}class change dev $QOS_WAN_INT classid 1:$cid htb rate $share ceil $GLOBAL_RATE burst $PER_USER_BURST quantum 1500
+class change dev $HOTSPOT_BR classid 2:$cid htb rate $share ceil $GLOBAL_RATE burst $PER_USER_BURST quantum 1500
+"
+            else
+                tc class change dev $QOS_WAN_INT    classid 1:$cid htb rate $share ceil $GLOBAL_RATE burst $PER_USER_BURST quantum 1500 2>/dev/null
+                tc class change dev $HOTSPOT_BR classid 2:$cid htb rate $share ceil $GLOBAL_RATE burst $PER_USER_BURST quantum 1500 2>/dev/null
+            fi
+        done < "$DATA_ACTIVE_FILE"
+    fi
     # One tc invocation for every online session instead of two forks per
     # session - avoids CPU spikes during connect/disconnect churn on a busy
     # box. Falls back to the per-call loop above if this tc build (or a
@@ -1994,8 +2029,9 @@ del_user_qos() {
 }
 
 restore_qos_sessions() {
-    [ -f "$SESSION_FILE" ] || return
-    local NOW mac expiry total ip cid
+    [ -f "$SESSION_FILE" ] || [ -s "$DATA_ACTIVE_FILE" ] || return
+    local NOW mac expiry total ip cid _sf="$SESSION_FILE" _dcid _dul _ddl _drem _drest
+    [ -f "$_sf" ] || _sf=/dev/null
     NOW=$($BB awk '{print int($1)}' /proc/uptime)
     while read -r mac expiry total; do
         [ -n "$mac" ] && [ -n "$expiry" ] || continue
@@ -2008,7 +2044,21 @@ restore_qos_sessions() {
         # in check_inactivity); the classid match is unchanged.
         tc class show dev $QOS_WAN_INT parent 1: classid 1:$cid 2>/dev/null | $BB grep -q ":" && continue
         add_user_qos "$mac"
-    done < "$SESSION_FILE"
+    done < "$_sf"
+    # Running data sessions (spec 8.1 row 5, A-8: a data session never runs without its class, or its download would be free). A row at REMAIN 0 is
+    # skipped: its class was removed by the cut-off (D-35) and must not come back (this runs every 30 s from the watchdog, under _lock).
+    if [ -s "$DATA_ACTIVE_FILE" ]; then
+        while read -r mac _dcid _dul _ddl _drem _drest; do
+            [ -n "$mac" ] && [ -n "$_drem" ] || continue
+            [ "$_drem" = "0" ] && continue
+            ip=$(get_ip_for_mac "$mac")
+            [ -z "$ip" ] && continue
+            cid=$(ip_to_cid "$ip")
+            [ -z "$cid" ] && continue
+            tc class show dev $QOS_WAN_INT parent 1: classid 1:$cid 2>/dev/null | $BB grep -q ":" && continue
+            add_user_qos "$mac"
+        done < "$DATA_ACTIVE_FILE"
+    fi
     # A newly (re)created class above changes how many sessions are online,
     # so re-spread the equal share across everyone once, in a single pass,
     # rather than after each individual add_user_qos call.
