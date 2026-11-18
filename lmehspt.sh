@@ -47,6 +47,19 @@ INCOME_BACKUP_A="${INCOME_FILE}_backup_a"
 INCOME_BACKUP_B="${INCOME_FILE}_backup_b"
 INCOME_BACKUP_GEN="${INCOME_FILE}_backup_gen"
 WHITELIST_FILE="/lmepisowifi/hotspot_data/whitelist.txt"
+# Data-based rates (spec DATA_RATES_SPEC.md 1.1, 1.7, 8.1 row 1). With DATA_RATES empty and no data balance on file the box behaves exactly as
+# before (A-12): nothing below is started, read or written. The values are overridden by defaults.env / globals.env / coin_config.env.
+DATA_RATES=""
+AUTO_SWITCH="0"
+DATA_FILE="${DATA_FILE:-/lmepisowifi/hotspot_data/data_balances.txt}"
+DATA_BACKUP_A="${DATA_BACKUP_A:-${DATA_FILE}_backup_a}"
+DATA_BACKUP_B="${DATA_BACKUP_B:-${DATA_FILE}_backup_b}"
+DATA_BACKUP_GEN="${DATA_BACKUP_GEN:-${DATA_FILE}_backup_gen}"
+DATA_ACTIVE_FILE="${DATA_ACTIVE_FILE:-/tmp/data_active.txt}"
+DATA_LOCK="${DATA_LOCK:-/tmp/hotspot_data.lock}"
+# Tlock (spec D-35, 3.4 step 1): how long, in 0.1 s polls, the exhaustion cut-off waits for _lock before it cuts the client without it. Assumed
+# 1 s, never measured: raise it to wait longer (a larger overshoot while another path holds _lock), lower it to cut sooner.
+DATA_TLOCK="${DATA_TLOCK:-10}"
 # Additional NodeMCU coin acceptors beyond the primary (#1, configured via
 # NODEMCU_IP/MAC/PORT/COIN_PSK above). One line per unit:
 #   ID|TITLE|IP|MAC|PORT|PSK|ENABLED
@@ -326,6 +339,13 @@ seed_globals
 # Customizable Telegram/Discord message templates
 [ -f /lmepisowifi/hotspot/notify_templates.sh ] && . /lmepisowifi/hotspot/notify_templates.sh
 
+# Data-based rates library (datalib.sh: paths, DATA_LOCK, one metering pass, flush, grant_data). Sourced BEFORE ratevalidity.sh, never after it
+# (spec 5.3 S5-5: ratevalidity.sh sources datalib.sh itself). A box that has this script but not that file (a half-finished update) keeps
+# DATA_LIB_OK=0 and every data step below is skipped, so it still behaves as before.
+DATA_LIB_OK=0
+[ -f /lmepisowifi/hotspot/datalib.sh ] && . /lmepisowifi/hotspot/datalib.sh
+type data_tick >/dev/null 2>&1 && DATA_LIB_OK=1
+
 # WiFi Rates expiry/validity bucket tracking (see ratevalidity.sh) - shared
 # with coin_result.sh/login.sh/logout.sh/status.sh/hotspot.cgi/notify.sh,
 # all of which touch the same per-MAC expiring-time side files.
@@ -370,6 +390,21 @@ _lock() {
         i=$((i + 1))
     done
     $BB echo $$ > /tmp/hotspot_session.lock/pid 2>/dev/null
+}
+# _lock_try N: _lock with a bound. Gives up (return 1) after N polls of 0.1 s and NEVER steals, so a holder that is merely slow keeps its lock.
+# It records the caller's REAL PID (builtin read of /proc/self/stat): _lock records $$, which inside a ( ... ) & subshell is the PID of the script
+# that started it and is dead once that script has exited, so a second waiter's "holder is dead" test would take the lock from a live holder
+# after 1 s. The metering loop (a background subshell) is the only caller (spec 3.3, 3.4 step 1, D-35; O3-1 leaves _lock itself alone).
+_lock_try() {
+    local _lti=0 _ltp _ltx
+    while ! mkdir /tmp/hotspot_session.lock 2>/dev/null; do
+        [ "$_lti" -ge "${1:-0}" ] && return 1
+        $BB sleep 0.1 2>/dev/null || sleep 0.1 2>/dev/null || sleep 1
+        _lti=$((_lti + 1))
+    done
+    read -r _ltp _ltx < /proc/self/stat
+    { echo "$_ltp" > /tmp/hotspot_session.lock/pid; } 2>/dev/null
+    return 0
 }
 
 # Rewrites USERS_FILE with every line except the one starting "$1 ", but
@@ -614,6 +649,40 @@ restore_users_file_from_backup()  {
     _restore_from_backup "users.txt"   "$USERS_FILE"  "$USERS_BACKUP_A"  "$USERS_BACKUP_B"  "$USERS_BACKUP_GEN"  _restore_users_candidate
 }
 restore_income_file_from_backup() { _restore_from_backup "income.env"  "$INCOME_FILE" "$INCOME_BACKUP_A" "$INCOME_BACKUP_B" "$INCOME_BACKUP_GEN" _restore_income_candidate; }
+
+# data_balances.txt (data-based rates, spec 3.8, 8.1 row 4; the writer side, backup_data_file, is in datalib.sh). Rows: MAC REMAIN TOTAL LASTMODE.
+# Keeps only a real MAC, a numeric REMAIN > 0 and a numeric TOTAL (raised to REMAIN if lower); a LASTMODE other than time|data is written as data.
+_restore_data_candidate() {
+    local candidate="$1" tmp
+    [ -s "$candidate" ] || return 1
+    tmp="${DATA_FILE}.restore_tmp"
+    $BB awk '
+        length($1) == 17 && $1 ~ /^[0-9a-f:]+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && ($2 + 0) > 0 {
+            t = $3; if (($3 + 0) < ($2 + 0)) t = $2
+            lm = ($4 == "time" || $4 == "data") ? $4 : "data"
+            print $1 " " $2 " " t " " lm
+        }' "$candidate" > "$tmp" 2>/dev/null
+    if [ -s "$tmp" ] && $BB mv "$tmp" "$DATA_FILE" 2>/dev/null; then
+        $BB chmod 600 "$DATA_FILE" 2>/dev/null
+        return 0
+    fi
+    $BB rm -f "$tmp" 2>/dev/null
+    return 1
+}
+# Same marker rule as restore_users_file_from_backup: a data file the last guarded write left empty on purpose (the last balance ran out) is not
+# restored over. A box that never had a data balance has no backup file and nothing happens here, not even a log line (A-12). The restore runs
+# under DATA_LOCK (bounded) so it cannot race a grant that is creating the file; the lock is DATA_LOCK only, never _lock.
+restore_data_file_from_backup() {
+    [ "$DATA_LIB_OK" = "1" ] || return 0
+    [ -s "$DATA_FILE" ] && return 0
+    [ -f "$DATA_BACKUP_A" ] || [ -f "$DATA_BACKUP_B" ] || return 0
+    [ -e "$DATA_EMPTY_MARK" ] && return 0
+    local _tk=0
+    _data_lock_held || { data_lock 20 || return 0; _tk=1; }       # D-38: taken unless this process already holds it
+    _restore_from_backup "data_balances.txt" "$DATA_FILE" "$DATA_BACKUP_A" "$DATA_BACKUP_B" "$DATA_BACKUP_GEN" _restore_data_candidate
+    _data_unlock_if "$_tk"
+    return 0
+}
 
 # ============================================================
 
@@ -2614,7 +2683,14 @@ write_coin_config() {
         # write_coin_config() call (hotspot restart, NodeMCU IP change, etc.)
         # before the box next actually reboots.
         printf 'PAUSE_ON_BOOT="%s"\n'       "${PAUSE_ON_BOOT:-1}"
-    } > /tmp/coin_config.env
+        # Data-based rates (spec 1.7, 8.1 row 12). Same "without this line" reasoning as every line above: the CGIs only ever see these through
+        # this cache file, so leaving them out would reset the admin's data rates and auto-switch on every write_coin_config() call.
+        printf 'DATA_RATES="%s"\n'         "$DATA_RATES"
+        printf 'AUTO_SWITCH="%s"\n'        "${AUTO_SWITCH:-0}"
+        printf 'DATA_FILE="%s"\n'          "$DATA_FILE"
+        printf 'DATA_ACTIVE_FILE="%s"\n'   "$DATA_ACTIVE_FILE"
+        printf 'DATA_LOCK="%s"\n'          "$DATA_LOCK"
+    } > /tmp/coin_config.env.tmp && $BB mv /tmp/coin_config.env.tmp /tmp/coin_config.env    # atomic (O7-3, 8.1 row 12): a reader never sees it half-written
     if [ "$COIN_ENABLED" = "1" ]; then
         touch /tmp/coin_enabled
     else
