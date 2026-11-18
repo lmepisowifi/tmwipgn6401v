@@ -1038,6 +1038,13 @@ apply_hotspot_isolate() {
 }
 
 cleanup_old_hotspot() {
+    # Data-based rates (spec 3.7, 8.1 rows 14 and 16; part 7 R1, R2c, R4): before any rule or class is removed, hold, snapshot every running data
+    # session, flush, and stop the metering loop (so a second one never runs beside the next start's). DATA_ACTIVE_FILE is KEPT: the sessions
+    # resume with the hotspot (restore_fw_sessions / restore_qos_sessions re-create their rules and classes at start). Bounded waits, no _lock
+    # (a caller such as hotspot.cgi may hold it). Nothing happens on a box with no running data session and no meter.
+    if [ "$DATA_LIB_OK" = "1" ] && { [ -s "$DATA_ACTIVE_FILE" ] || [ -f "$DATA_METER_PID" ]; }; then
+        data_stop_prepare
+    fi
     refresh_wan_claim
     _qos_del_upload_roots
     $BB rm -f "$QOS_WAN_FILE" 2>/dev/null
@@ -3434,6 +3441,7 @@ if [ ! -f "$BOOT_MARKER" ]; then
     _lock
     restore_users_file_from_backup
     restore_income_file_from_backup
+    restore_data_file_from_backup
     # SESSION_FILE (tmpfs) is gone after a real reboot, so every users.txt
     # row still marked "active" from before it has no live firewall rule
     # backing it anymore. This one-time call folds those into "paused" (see
@@ -3446,6 +3454,7 @@ if [ ! -f "$BOOT_MARKER" ]; then
     sync
     backup_users_file
     backup_income_file
+    [ "$DATA_LIB_OK" = "1" ] && backup_data_file
     sync
     _unlock
     touch "$BOOT_MARKER"
@@ -3548,6 +3557,15 @@ start_dhcp
 WAN_INT=$(resolve_wan_int)
 setup_qos
 write_coin_config
+# Data-based rates: sessions that were running when the hotspot stopped come back with their rules (restore_fw_sessions above) and now their
+# classes; every counter restarted at 0, so re-base all of them, then end the hold that cleanup_old_hotspot started (spec 3.7, part 7 R1).
+if [ "$DATA_LIB_OK" = "1" ]; then
+    if [ -s "$DATA_ACTIVE_FILE" ]; then
+        restore_qos_sessions
+        data_rebase_all all
+    fi
+    [ -f "$DATA_HOLD" ] && data_release
+fi
 check_and_fix_dns
 start_ntp
 
