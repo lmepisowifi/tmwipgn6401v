@@ -2510,6 +2510,7 @@ pause_session() {
     [ -f /lmepisowifi/hotspot/notify_templates.sh ] && . /lmepisowifi/hotspot/notify_templates.sh
     _P_ACTIVE=$($BB grep -c '.' "$SESSION_FILE" 2>/dev/null)
     [ -n "$_P_ACTIVE" ] || _P_ACTIVE=0
+    _data_row_count; _P_ACTIVE=$(( _P_ACTIVE + _DRC ))     # running data sessions are online users too (spec 8.1 row 15)
     _P_MSG=$(tpl_render "$TPL_SESSION_PAUSED" \
         reason "$reason" \
         remainingtime "$(_fmt_secs "$remaining")" \
@@ -2517,6 +2518,374 @@ pause_session() {
         mac "$mac" \
         activeusrcount "${_P_ACTIVE:-0}")
     ( /lmepisowifi/hotspot/notify.sh "$_P_MSG" "" session_paused "$mac" >/dev/null 2>&1 </dev/null & )
+}
+
+# ============================================================
+# DATA-BASED RATES, daemon side (spec DATA_RATES_SPEC.md 3.4, 3.7, 8.1 rows 8, 9, 11, 14, 15, 16; issue #19 T1)
+# ------------------------------------------------------------
+# The metering pass, the locks, the flush and grant_data are in hotspot/datalib.sh. This block is what only the daemon can do: the metering loop,
+# the exhaustion transition, both auto-switch directions, the pause of a session whose counters cannot be read, the planned-rebuild bracket and
+# the watchdog duties. With DATA_RATES empty and no data balance on file nothing here starts, forks or writes (A-12). Lock order is always
+# _lock, then DATA_LOCK, never the reverse.
+# ============================================================
+DATA_RELOAD="${DATA_RELOAD:-/tmp/hotspot_data_reload}"   # touched by data_bracket_end: the meter re-reads coin_config.env (new rate, new portal /24)
+
+# True when a rate list ("PESO:MB[:MIN]" or "PESO:SECS" tokens) has a token whose peso part is > 0 (spec 1.7: time_enabled / data_enabled). Builtins only.
+_rates_have_peso() {
+    local _rt _rp
+    for _rt in $1; do
+        _rp=${_rt%%:*}
+        case "$_rp" in ''|*[!0-9.]*) continue ;; esac
+        case "$_rp" in *[1-9]*) return 0 ;; esac
+    done
+    return 1
+}
+
+# Number of running data sessions into _DRC (a fork only when the file has rows).
+_data_row_count() {
+    _DRC=0
+    [ -s "$DATA_ACTIVE_FILE" ] || return 0
+    _DRC=$($BB grep -c '.' "$DATA_ACTIVE_FILE" 2>/dev/null)
+    [ -n "$_DRC" ] || _DRC=0
+}
+
+# Data is in use: a running row, a balance on file, or a data rate configured. The metering loop is only kept alive then.
+_data_in_use() {
+    [ -s "$DATA_ACTIVE_FILE" ] || [ -s "$DATA_FILE" ] || _rates_have_peso "$DATA_RATES"
+}
+
+# The metering loop is a background subshell that inherited QOS_WAN_INT when it was spawned; setup_qos publishes the current one in QOS_WAN_FILE.
+# Re-read it before any QoS call made from that subshell, so a shaper-netdev change is not missed.
+_data_qos_refresh() {
+    local _qw _qs
+    [ -f "$QOS_WAN_FILE" ] || return 0
+    { read -r _qw _qs < "$QOS_WAN_FILE"; } 2>/dev/null
+    [ -n "$_qw" ] && QOS_WAN_INT="$_qw"
+    QOS_WAN_SHARED=0
+    [ "$_qs" = "1" ] && QOS_WAN_SHARED=1
+}
+
+# Pick up what the watchdog's per-tick re-source gives it (rates, portal /24, shaper netdev).
+_data_meter_refresh() {
+    [ -f /tmp/coin_config.env ] && . /tmp/coin_config.env
+    GLOBAL_RATE=$(_norm_rate "$GLOBAL_RATE")
+    PER_USER_RATE=$(_norm_rate "$PER_USER_RATE")
+    UNAUTH_RATE=$(_norm_rate "$UNAUTH_RATE")
+    _data_qos_refresh
+    data_env_init
+}
+
+# Alert helper: re-source the templates (see pause_session), render, fire and forget. $1 = template name suffix, $2 = event key,
+# then key/value pairs. TPL_DATA_<suffix> falls back to the time template of the same name until notify_templates.sh has the data ones (spec 8.7).
+_data_notify() {
+    local _nt="$1" _nev="$2" _nmsg _nd _nf
+    shift 2
+    [ -f /lmepisowifi/hotspot/notify_templates.sh ] && . /lmepisowifi/hotspot/notify_templates.sh
+    eval "_nd=\${TPL_DATA_$_nt:-}; _nf=\${TPL_$_nt:-}"
+    _nmsg=$(tpl_render "${_nd:-$_nf}" "$@")
+    ( /lmepisowifi/hotspot/notify.sh "$_nmsg" "" "$_nev" >/dev/null 2>&1 </dev/null & )
+}
+
+# Pause one running data session from the daemon (the stale-TS duty below). The twin of pause_session (spec 8.1 row 8): snapshot, flush, remove the two
+# rules and the row (data_pause_mac), then the class (del_user_qos: a stale class would collide with another device handed the same IP, see
+# pause_session). Does not touch SESSION_FILE or users.txt, does not set AUTO_PAUSED_FILE. $2 = reason shown in the alert.
+pause_data_session() {
+    local _pm="$1" _pr="${2:-Automatically}" _prem _ptot _pa
+    [ "$DATA_LIB_OK" = "1" ] && [ -n "$_pm" ] || return 0
+    _lock
+    if ! data_pause_mac "$_pm"; then _unlock; return 1; fi
+    _prem="$DATA_PAUSED_REMAIN"
+    del_user_qos "$_pm"
+    _unlock
+    qos_rebalance_equal_share
+    _ptot=$($BB grep "^${_pm} " "$DATA_FILE" 2>/dev/null | $BB awk '{ printf "%.0f", $3 }')
+    _pa=$($BB grep -c '.' "$SESSION_FILE" 2>/dev/null); [ -n "$_pa" ] || _pa=0
+    _data_row_count; _pa=$(( _pa + _DRC ))
+    _data_notify SESSION_PAUSED session_paused \
+        reason "$_pr" remainingdata "$(_fmt_bytes "$_prem")" totaldata "$(_fmt_bytes "${_ptot:-0}")" \
+        remainingtime "$(_fmt_bytes "$_prem")" totaltime "$(_fmt_bytes "${_ptot:-0}")" mac "$_pm" activeusrcount "$_pa"
+    return 0
+}
+
+# The cut of D-35: what del_user_qos and the two iptables -D do, but from the row's own class id, so it neither looks the IP up nor rewrites
+# IP_MAP_FILE (a lock-free write must not touch shared files). Rules first: they are what stops the traffic. Keep the tc lines in step with del_user_qos.
+_data_cut_nolock() {   # $1 = MAC, $2 = CID
+    _data_rules_del "$1"
+    [ -n "$2" ] || return 0
+    iptables -t mangle -D FORWARD -i $HOTSPOT_BR -m mac --mac-source "$1" -j MARK --set-mark $2 2>/dev/null
+    tc filter del dev $QOS_WAN_INT parent 1:0 prio $2 2>/dev/null
+    tc qdisc  del dev $QOS_WAN_INT parent 1:$2 2>/dev/null
+    tc class  del dev $QOS_WAN_INT classid 1:$2 2>/dev/null
+    tc filter del dev $HOTSPOT_BR protocol ip parent 2:0 prio $2 2>/dev/null
+    tc qdisc  del dev $HOTSPOT_BR parent 2:$2 2>/dev/null
+    tc class  del dev $HOTSPOT_BR classid 2:$2 2>/dev/null
+}
+
+# Under DATA_LOCK: delete the DATA_FILE row, then the active row. 1 = lock busy or a write failed: the row stays at REMAIN 0 and the meter prints
+# EXHAUST for it on every pass (3.2 rule 5), so this is retried until it works. A DATA_FILE row is never left behind with its old balance.
+_data_exh_finish() {
+    local _tk=0 _rc=1
+    _data_lock_held || { data_lock "${DATA_EXH_POLLS:-30}" || return 1; _tk=1; }       # D-38: taken unless this process already holds it
+    if _data_file_replace_excl "$1" && _data_active_drop "$1"; then _rc=0; fi
+    _data_unlock_if "$_tk"
+    return $_rc
+}
+
+# Auto-switch data -> time (spec 3.4 step 3, part 4 4.7). $1 = MAC. The caller holds _lock. 0 = a time session now runs on the MAC's rules and class.
+# 1 = no switch (nothing was removed; if a frozen time bucket was judged and part of it forfeited, the paused row is reduced by that part, exactly as
+# login.sh does on a resume). The rules and the class are KEPT; if the timeout cut of step 1 removed them they are re-created first.
+_data_switch_to_time() {
+    local _tm="$1" _tcid="$2" _tu _ta _ts _tr _tt _trest _tf _tn _ttot _tnow _tux _tip _tc
+    _tu=$($BB grep "^${_tm} paused " "$USERS_FILE" 2>/dev/null | $BB head -n 1)
+    [ -n "$_tu" ] || return 1
+    read -r _ta _ts _tr _tt _trest <<EOT
+$_tu
+EOT
+    case "$_tr$_tt" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$_tr" -gt 0 ] 2>/dev/null || return 1
+    type rv_apply_resume >/dev/null 2>&1 || return 1
+    read -r _tnow _tux < /proc/uptime; _tnow=${_tnow%%.*}
+    RV_FORFEITED=0
+    rv_apply_resume "$_tm" "$_tnow"
+    _tf="${RV_FORFEITED:-0}"; case "$_tf" in ''|*[!0-9]*) _tf=0 ;; esac
+    _tn=$(( _tr - _tf )); _ttot=$(( _tt - _tf ))
+    [ "$_tn" -lt 0 ] && _tn=0
+    [ "$_ttot" -lt "$_tn" ] && _ttot=$_tn
+    if [ "$_tf" -gt 0 ]; then
+        if [ "$_tn" -le 0 ]; then
+            _users_file_replace_excl "$_tm"
+        elif _users_file_stage_excl "$_tm"; then
+            echo "$_tm paused $_tn $_ttot $(_fmt_secs "$_tn")" >> "${USERS_FILE}.tmp"
+            _users_file_commit
+        fi
+    fi
+    [ "$_tn" -gt 0 ] || return 1
+    _data_rules_add "$_tm" || return 1                        # no-op while the rules are there; re-creates them after a cut
+    _tip=$(get_ip_for_mac "$_tm"); _tc=""
+    [ -n "$_tip" ] && _tc=$(ip_to_cid "$_tip")
+    if [ -n "$_tc" ] && ! tc class show dev $QOS_WAN_INT parent 1: classid 1:$_tc 2>/dev/null | $BB grep -q ":"; then
+        add_user_qos "$_tm"
+    fi
+    $BB grep -v "^${_tm} " "$SESSION_FILE" > "${SESSION_FILE}.tmp" 2>/dev/null
+    $BB mv "${SESSION_FILE}.tmp" "$SESSION_FILE"
+    echo "$_tm $(( _tnow + _tn )) $_ttot" >> "$SESSION_FILE"
+    $BB chmod 600 "$SESSION_FILE" 2>/dev/null
+    if _users_file_stage_excl "$_tm"; then
+        echo "$_tm active $_tn $_ttot $(_fmt_secs "$_tn")" >> "${USERS_FILE}.tmp"
+        _users_file_commit
+    fi
+    [ -f "$AUTO_PAUSED_FILE" ] && { $BB grep -vx "$_tm" "$AUTO_PAUSED_FILE" > "${AUTO_PAUSED_FILE}.tmp" 2>/dev/null; $BB mv "${AUTO_PAUSED_FILE}.tmp" "$AUTO_PAUSED_FILE"; }
+    $BB grep -v "^${_tm} " "$ACTIVITY_FILE" > /tmp/activity_sw.tmp 2>/dev/null
+    $BB mv /tmp/activity_sw.tmp "$ACTIVITY_FILE" 2>/dev/null
+    return 0
+}
+
+# The exhaustion transition (spec 3.4, "Exhaustion transition", D-35). $1 = MAC whose active row reached REMAIN 0. Runs in the metering loop's process.
+# Step 1: _lock for at most Tlock (DATA_TLOCK polls of 0.1 s); if it is not there, CUT the client now without it and leave the rest to a later pass.
+# Every step after a cut is re-entrant: the meter prints EXHAUST for a REMAIN 0 row on every pass until the row is gone.
+data_exhaust_mac() {
+    local _xm="$1" _xrow _xa _xc _xul _xdl _xr _xrest _xtot _xsw=0 _xpa
+    [ "$DATA_LIB_OK" = "1" ] && [ -n "$_xm" ] || return 0
+    _xrow=$($BB grep "^${_xm} " "$DATA_ACTIVE_FILE" 2>/dev/null | $BB head -n 1)
+    read -r _xa _xc _xul _xdl _xr _xrest <<EOT
+$_xrow
+EOT
+    [ -n "$_xa" ] && [ "$_xr" = "0" ] || return 0               # gone, or a top-up landed after the event: nothing to do
+    _data_qos_refresh
+    if ! _lock_try "${DATA_TLOCK:-10}"; then                      # step 1, D-35
+        _data_cut_nolock "$_xm" "$_xc"
+        logger -t datameter "$_xm: cut without _lock after ${DATA_TLOCK:-10} polls (D-35), transition left to the next pass" 2>/dev/null
+        return 0
+    fi
+    # step 2: re-validate under _lock (a writer needs _lock to top the row up, so what we read now holds until _unlock)
+    _xrow=$($BB grep "^${_xm} " "$DATA_ACTIVE_FILE" 2>/dev/null | $BB head -n 1)
+    read -r _xa _xc _xul _xdl _xr _xrest <<EOT
+$_xrow
+EOT
+    if [ -z "$_xa" ] || [ "$_xr" != "0" ]; then _unlock; return 0; fi
+    _xtot=$($BB grep "^${_xm} " "$DATA_FILE" 2>/dev/null | $BB awk '{ printf "%.0f", $3 }')
+    # step 3: auto-switch. Effective only when both types are enabled (O4-2). A time row already running for this MAC means an earlier pass switched
+    # it and only the bookkeeping failed: finish that, never cut a running time session.
+    if $BB grep -q "^${_xm} " "$SESSION_FILE" 2>/dev/null; then
+        _xsw=1
+    elif [ "${AUTO_SWITCH:-0}" = "1" ] && _rates_have_peso "$COIN_RATES" && _rates_have_peso "$DATA_RATES"; then
+        _data_switch_to_time "$_xm" "$_xc" && _xsw=1
+    fi
+    if [ "$_xsw" = "1" ]; then
+        if _data_exh_finish "$_xm"; then
+            type rvd_clear >/dev/null 2>&1 && rvd_clear "$_xm"
+            logger -t autoswitch "$_xm data -> time" 2>/dev/null
+        fi
+        _unlock
+        return 0                                                  # a switch sends no alert (4.7.7)
+    fi
+    # step 4: out of data and nothing to switch to: rules first (they stop the traffic), then the rows and the class
+    _data_rules_del "$_xm"
+    if ! _data_exh_finish "$_xm"; then _data_cut_nolock "$_xm" "$_xc"; _unlock; return 0; fi
+    type rvd_clear >/dev/null 2>&1 && rvd_clear "$_xm"
+    del_user_qos "$_xm"
+    _unlock                                                       # step 5 (DATA_LOCK was released by _data_exh_finish)
+    qos_rebalance_equal_share
+    _xpa=$($BB grep -c '.' "$SESSION_FILE" 2>/dev/null); [ -n "$_xpa" ] || _xpa=0
+    _data_row_count; _xpa=$(( _xpa + _DRC ))
+    _data_notify SESSION_EXPIRED session_expired \
+        mac "$_xm" activeusrcount "$_xpa" totaldata "$(_fmt_bytes "${_xtot:-0}")" totaltime "$(_fmt_bytes "${_xtot:-0}")"
+    return 0
+}
+
+# The MISSING repair (spec 3.4 events table, A-8): the rule or the class of a running row is gone, so its counters cannot be read and nothing is
+# charged. Re-create what is missing under a bounded _lock, after re-checking that the row still exists and has balance (a CGI may have paused it
+# while we waited). Guarded rule insert (_data_rules_add), not a blind -I: no duplicate rule, so no doubled count. A client with no address
+# (gone) is left alone; its row's TS goes stale and the watchdog pauses it after 10 s.
+data_repair_mac() {   # $1 = MAC, $2 = 1 if its upload rule is there, $3 = 1 if its download class is there
+    local _rm="$1" _ru="$2" _rd="$3" _rrow _ra _rc _rul _rdl _rr _rrest
+    _data_qos_refresh
+    _lock_try "${DATA_TLOCK:-10}" || return 0
+    _rrow=$($BB grep "^${_rm} " "$DATA_ACTIVE_FILE" 2>/dev/null | $BB head -n 1)
+    read -r _ra _rc _rul _rdl _rr _rrest <<EOT
+$_rrow
+EOT
+    if [ -n "$_ra" ] && [ "$_rr" != "0" ] && [ -n "$(get_ip_for_mac "$_rm")" ]; then
+        [ "$_ru" = "0" ] && _data_rules_add "$_rm"
+        [ "$_rd" = "0" ] && add_user_qos "$_rm"
+    fi
+    _unlock
+    return 0
+}
+
+# One metering pass's events (outside DATA_LOCK). $1 = the event lines.
+data_handle_events() {
+    local _he _hm _h1 _h2 _h3
+    while read -r _he _hm _h1 _h2 _h3; do
+        case "$_he" in
+            EXHAUST) data_exhaust_mac "$_hm" ;;
+            MISSING) data_repair_mac "$_hm" "$_h1" "$_h2" ;;
+            CIDCHG)  logger -t datameter "$_hm: class $_h1 -> $_h2 (new IP)" 2>/dev/null ;;
+        esac
+    done <<EOT
+$1
+EOT
+}
+
+# Auto-switch time -> data (spec 3.4 step 3, part 4 4.7.4): the hook at the top of the expired branch of the expiry sweep, which holds _lock and has
+# not yet touched the row, its rules or its class. 0 = the MAC now runs data (the sweep skips its normal expiry); 1 = no switch, normal expiry.
+# Must not touch SESSION_FILE (the sweep rewrites it and simply leaves this row out). The pre-check is data_start_mac's: nothing is removed unless
+# the data side can start.
+data_autoswitch_from_time() {
+    local _am="$1"
+    [ "$DATA_LIB_OK" = "1" ] && [ "${AUTO_SWITCH:-0}" = "1" ] || return 1
+    _rates_have_peso "$COIN_RATES" && _rates_have_peso "$DATA_RATES" || return 1
+    $BB grep -q "^${_am} " "$DATA_FILE" 2>/dev/null || return 1
+    type rvd_apply_resume >/dev/null 2>&1 || return 1
+    if ! data_start_mac "$_am"; then
+        logger -t autoswitch "$_am time -> data not possible (${DATA_GRANT_REASON:-?}): normal expiry" 2>/dev/null
+        return 1
+    fi
+    _users_file_replace_excl "$_am"
+    rv_clear "$_am"
+    $BB grep -v "^${_am} " "$ACTIVITY_FILE" > /tmp/activity_sw.tmp 2>/dev/null
+    $BB mv /tmp/activity_sw.tmp "$ACTIVITY_FILE" 2>/dev/null
+    logger -t autoswitch "$_am time -> data" 2>/dev/null
+    return 0
+}
+
+# The metering loop (spec 3.4): a second background subshell next to the watchdog, so the watchdog's pings cannot slow its cadence. A tick with no
+# row costs one [ -s ] and one sleep (A-12). It exits by itself when /tmp/hotspot_watchdog.pid is gone or names another process (part 7, R2b), so an
+# orphan left by a kill -9 of the watchdog is harmless.
+data_meter_loop() {
+    local _dn=0 _dup _dx _dwp _dwp0=""
+    _data_self_pid                                  # the real PID of this subshell: DATA_LOCK records it (spec 3.3)
+    data_env_init
+    DATA_LOCK_POLLS="${DATA_METER_POLLS:-50}"       # never wait longer than the 10 s heartbeat limit for the lock
+    { read -r _dwp0 < /tmp/hotspot_watchdog.pid; } 2>/dev/null
+    while :; do
+        read -r _dup _dx < /proc/uptime; echo "${_dup%%.*}" > "$DATA_BEAT"      # heartbeat, no fork
+        { read -r _dwp < /tmp/hotspot_watchdog.pid; } 2>/dev/null
+        if [ -z "$_dwp" ] || [ "$_dwp" != "$_dwp0" ] || ! kill -0 "$_dwp" 2>/dev/null; then return 0; fi
+        _dn=$((_dn + 1))
+        if [ $((_dn % 30)) -eq 0 ] || [ -f "$DATA_RELOAD" ]; then
+            [ -f "$DATA_RELOAD" ] && $BB rm -f "$DATA_RELOAD" 2>/dev/null
+            _data_meter_refresh                      # a changed GLOBAL_RATE, AUTO_SWITCH, DATA_RATES or portal /24
+        fi
+        if data_tick; then
+            [ -n "$DATA_EVENTS" ] && data_handle_events "$DATA_EVENTS"
+        else
+            DATA_NEXT=1
+        fi
+        $BB sleep "${DATA_NEXT:-1}" 2>/dev/null || $BB sleep 1                  # fractional sleep: spec 3.14
+    done
+}
+
+# Start the loop; kills a previous one first so two never run at once (they would charge every byte twice; part 7, R2c).
+data_meter_start() {
+    local _dup _dx
+    [ "$DATA_LIB_OK" = "1" ] || return 0
+    data_meter_stop
+    read -r _dup _dx < /proc/uptime; echo "${_dup%%.*}" > "$DATA_BEAT"           # a fresh beat, so the watchdog does not judge the new loop by an old one
+    ( data_meter_loop ) &
+    echo $! > "$DATA_METER_PID"
+}
+
+# Watchdog duties (spec 3.4), once per tick: builtins only unless something is wrong. 1 liveness, 2 a hung loop, 3 rows whose counters cannot be read.
+data_watchdog_duties() {
+    local _dm="" _db="" _du _dx _dmac _dcid _dul _ddl _drem _dex _ddead _dts _dstale=""
+    [ "$DATA_LIB_OK" = "1" ] || return 0
+    if ! _data_in_use; then
+        [ -f "$DATA_METER_PID" ] && data_meter_stop        # data switched off and nothing left: do not keep a loop for nothing
+        return 0
+    fi
+    { read -r _dm < "$DATA_METER_PID"; } 2>/dev/null
+    if [ -z "$_dm" ] || ! kill -0 "$_dm" 2>/dev/null; then
+        data_meter_start
+        return 0
+    fi
+    { read -r _db < "$DATA_BEAT"; } 2>/dev/null; read -r _du _dx < /proc/uptime; _du=${_du%%.*}
+    case "$_db" in ''|*[!0-9]*) _db="" ;; esac
+    if [ -n "$_db" ] && [ $(( _du - _db )) -gt 10 ]; then
+        logger -t datameter "metering loop silent for $(( _du - _db )) s: restarting it" 2>/dev/null
+        data_meter_start
+        return 0
+    fi
+    if [ -s "$DATA_ACTIVE_FILE" ] && ! _data_held; then
+        while read -r _dmac _dcid _dul _ddl _drem _dex _ddead _dts; do
+            case "$_dts" in ''|*[!0-9]*) continue ;; esac
+            [ -n "$_dmac" ] && [ "$_drem" != "0" ] || continue
+            [ $(( _du - _dts )) -gt 10 ] && _dstale="$_dstale $_dmac"
+        done < "$DATA_ACTIVE_FILE"
+        for _dmac in $_dstale; do
+            is_whitelisted "$_dmac" && continue            # never metered, so its TS is never refreshed: leave it alone
+            logger -t datameter "$_dmac: counters unreadable for over 10 s, pausing the data session" 2>/dev/null
+            pause_data_session "$_dmac"
+        done
+    fi
+}
+
+# Planned counter-destroying rebuilds (spec 3.7): hold, exact snapshot, flush ... the destructive step ... selective rebase, release. A bracket only
+# exists while a data session is running; the waits are bounded (DATA_BRACKET_POLLS, default 50 = 5 s) and a busy lock skips that step instead of
+# stalling the watchdog. A hold left behind by a daemon that died is ignored after 30 s.
+data_bracket_begin() {
+    local _dsave
+    [ "$DATA_LIB_OK" = "1" ] || return 0
+    [ -s "$DATA_ACTIVE_FILE" ] || return 0
+    _dsave="$DATA_LOCK_POLLS"
+    data_hold
+    DATA_LOCK_POLLS="${DATA_BRACKET_POLLS:-50}"
+    _lock
+    data_snapshot_all
+    data_flush_all
+    _unlock
+    DATA_LOCK_POLLS="$_dsave"
+}
+data_bracket_end() {   # $1 = ul | dl | all: which counters the rebuild destroyed
+    local _dsave
+    [ "$DATA_LIB_OK" = "1" ] || return 0
+    [ -f "$DATA_HOLD" ] || return 0
+    _dsave="$DATA_LOCK_POLLS"
+    DATA_LOCK_POLLS="${DATA_BRACKET_POLLS:-50}"
+    data_rebase_all "$1"
+    DATA_LOCK_POLLS="$_dsave"
+    data_release
+    : > "$DATA_RELOAD"                                     # the meter re-reads the rates and the portal /24 on its next tick
 }
 
 check_inactivity() {
@@ -3187,6 +3556,7 @@ fi
     LAST_INCOME=0
     LAST_PORT80_SCAN=0
     LAST_INETCHECK=0
+    [ "$DATA_LIB_OK" = "1" ] && _data_self_pid     # this subshell's real PID, for DATA_LOCK (spec 3.3): $$ here is the dead parent script
     while true; do
         # Re-source the runtime config every tick so config_set / qos_apply
         # changes take effect without a hotspot restart.
@@ -3362,7 +3732,12 @@ fi
         # `[ -s "$live" ] && return 0`, so this is a no-op on the healthy path.
         _lock
         restore_users_file_from_backup
+        restore_data_file_from_backup      # same idea for data_balances.txt; builtins only while it is healthy
         _unlock
+
+        # Data-based rates (spec 3.4 watchdog duties): keep the metering loop alive and honest. Before the expiry sweep, whose auto-switch
+        # hook needs a running meter. Builtins only; nothing happens when data is not in use (A-12).
+        data_watchdog_duties
 
         if [ -f "$SESSION_FILE" ]; then
             NOW=$($BB awk '{print int($1)}' /proc/uptime)
@@ -3374,6 +3749,11 @@ fi
             while read -r mac expiry total; do
                 if [ -n "$mac" ] && [ -n "$expiry" ]; then
                     if [ "$NOW" -gt "$expiry" ]; then
+                        # Auto-switch time -> data (spec 3.4 step 3): before anything of this client is removed. On a switch the row is simply
+                        # left out of the rewritten SESSION_FILE; the rules and the class stay and no alert is sent.
+                        if [ "$DATA_LIB_OK" = "1" ] && [ "${AUTO_SWITCH:-0}" = "1" ] && data_autoswitch_from_time "$mac"; then
+                            continue
+                        fi
                         iptables -t nat -D HOTSPOT -m mac --mac-source "$mac" -j RETURN 2>/dev/null
                         iptables -t filter -D HOTSPOT_FWD -m mac --mac-source "$mac" -j ACCEPT 2>/dev/null
                         $BB grep -v "^$mac " "$ACTIVITY_FILE" > /tmp/activity_exp.tmp 2>/dev/null
@@ -3390,6 +3770,7 @@ fi
                         [ -f /lmepisowifi/hotspot/notify_templates.sh ] && . /lmepisowifi/hotspot/notify_templates.sh
                         _exp_active=$($BB grep -c '.' "$SESSION_FILE" 2>/dev/null)
                         [ -n "$_exp_active" ] || _exp_active=0
+                        _data_row_count; _exp_active=$(( _exp_active + _DRC ))
                         _exp_msg=$(tpl_render "$TPL_SESSION_EXPIRED" \
                             mac "$mac" \
                             activeusrcount "$_exp_active")
@@ -3422,9 +3803,17 @@ fi
             # session forfeits the same way a paused reboot already does,
             # instead of silently losing the validity constraint outright.
             rv_snapshot_live "$NOW"
+            # Data balances: fold every running session's REMAIN into data_balances.txt (spec 3.8). With no running row this writes nothing.
+            DATA_FLUSH_WROTE=0
+            if [ "$DATA_LIB_OK" = "1" ]; then
+                DATA_LOCK_POLLS=50
+                data_flush_all
+                DATA_LOCK_POLLS=""
+            fi
             sync
             backup_users_file
             backup_income_file
+            [ "$DATA_FLUSH_WROTE" = "1" ] && backup_data_file     # only when the flush changed the file
             sync
             _unlock
             LAST_SNAPSHOT=$NOW
@@ -3509,4 +3898,9 @@ fi
     done
 ) &
 echo $! > /tmp/hotspot_watchdog.pid
+# Data-based rates: the metering loop, a second background subshell (spec 3.4). Started only when data is in use; the watchdog starts it later if a
+# data rate is configured or a data session begins while it is not running.
+if [ "$DATA_LIB_OK" = "1" ] && _data_in_use; then
+    data_meter_start
+fi
 fi # end LMEHSPT_LIB_ONLY guard — nothing below this line runs in --lib moded
