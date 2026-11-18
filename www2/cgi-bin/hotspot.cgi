@@ -607,6 +607,16 @@ esc_json() { printf '%s' "$1" | $BB sed 's/\\/\\\\/g; s/"/\\"/g'; }
 # the amount (minutes or MB) > 0. This is what "enabled" means (GOAL.md 2, spec 5.1.2).
 rates_on() { printf '%s\n' "$1" | $BB tr ' ' '\n' | $BB awk -F: '$1 + 0 > 0 && $2 + 0 > 0 { f = 1 } END { exit !f }'; }
 
+# Admin gating (spec 2.0 rule 2): the data keys of a reply are present only when a data rate is
+# configured or either data file exists. When this is false a reply is byte-identical to today's.
+data_rel() {
+    [ -f "${DATA_FILE:-$HDATA/data_balances.txt}" ] && return 0
+    [ -f "${DATA_ACTIVE_FILE:-/tmp/data_active.txt}" ] && return 0
+    load_coin_env
+    if [ "${DATA_RATES+x}" = x ]; then _dr="$DATA_RATES"; else _dr="$(read_lmehspt_var DATA_RATES)"; fi
+    rates_on "$_dr"
+}
+
 # Resolve a wlan* netdev name to its WLAN(1)_MBSSIB_TBL row and report
 # whether wlanbasic has it disabled. Naming per lmehspt.sh/wan-repurpose.cgi:
 #   wlan0 / wlan1        → main AP   (idx 0)
@@ -1108,6 +1118,48 @@ if echo "$QS" | $BB grep -q "action=sessions"; then
     _lock
     UPTIME=$($BB awk '{print int($1)}' /proc/uptime)
     OUT="["; SEP=""; SEEN_MACS=" "
+
+    # Data (spec 2.6): when data is relevant every row also carries mode, data_remaining, data_total,
+    # data_used and data_paused (and data_conflict when macfix refused a reconciliation), appended
+    # before the closing brace through ${DJ}; ${DJ} is empty otherwise, so a time-only box gets
+    # today's rows byte for byte. ONE row per MAC (the page keys its table by MAC): a MAC that holds
+    # time AND data is one row, a MAC that is listed only for its data gets a row of its own below.
+    # Both data files are read ONCE into DMAP (" mac=remain/total/used/running ..."), bytes only in
+    # awk, so a row costs no extra process; no DATA_LOCK (every writer replaces whole files).
+    D_REL=0; DMAP=""; DCONF=" "; DJ=""; _DRUN=0
+    if data_rel; then
+        D_REL=1
+        _DF="${DATA_FILE:-$HDATA/data_balances.txt}"; _DAF="${DATA_ACTIVE_FILE:-/tmp/data_active.txt}"
+        [ -f "$_DF" ] || _DF=/dev/null; [ -f "$_DAF" ] || _DAF=/dev/null
+        DMAP=$($BB awk -v af="$_DAF" '
+            BEGIN { while ((getline line < af) > 0) { n = split(line, a, " "); if (n >= 5) { run[a[1]] = 1; arem[a[1]] = a[5] } } }
+            NF >= 3 {
+                m = $1; rem = $2; tot = $3
+                if (m in run) rem = arem[m]
+                if (rem + 0 > tot + 0) tot = rem
+                used = tot - rem; if (used < 0) used = 0
+                seen[m] = 1
+                printf " %s=%.0f/%.0f/%.0f/%d", m, rem, tot, used, (m in run) ? 1 : 0
+            }
+            END { for (m in run) if (!(m in seen)) printf " %s=%.0f/%.0f/0/1", m, arem[m], arem[m] }
+        ' "$_DF")
+        [ -f /tmp/data_conflicts.txt ] && DCONF=" $($BB awk '{ print $1; print $2 }' /tmp/data_conflicts.txt | $BB tr '\n' ' ')"
+    fi
+    # $1 = mac, $2 = "time" for a row built from a LIVE time session, else "" (derive). Sets DJ and _DRUN.
+    _dkeys() {
+        DJ=""; _DRUN=0; [ "$D_REL" = "1" ] || return 0
+        local _t="${DMAP#*" $1="}" _r=0 _tt=0 _u=0 _have=0 _m="$2" _dp=false
+        if [ "$_t" != "$DMAP" ]; then
+            _have=1; _t="${_t%% *}"
+            IFS=/ read -r _r _tt _u _DRUN <<EOT
+$_t
+EOT
+        fi
+        [ -n "$_m" ] || { if [ "$_DRUN" = "1" ]; then _m=data; else _m=none; fi; }
+        if [ "$_have" = "1" ] && [ "$_DRUN" != "1" ]; then _dp=true; fi
+        DJ=",\"mode\":\"$_m\",\"data_remaining\":$_r,\"data_total\":$_tt,\"data_used\":$_u,\"data_paused\":$_dp"
+        case "$DCONF" in *" $1 "*) DJ="$DJ,\"data_conflict\":true" ;; esac
+    }
     if [ -f "$SESSION_DATA" ]; then
         while read -r mac expiry total; do
             [ -n "$mac" ] || continue
@@ -1121,7 +1173,8 @@ if echo "$QS" | $BB grep -q "action=sessions"; then
             bank=0
             [ -f "$COIN_BANK_FILE" ] && bank=$($BB awk -v m="$mac" '$1==m{print $2;exit}' "$COIN_BANK_FILE")
             case "$bank" in ''|*[!0-9]*) bank=0 ;; esac
-            OUT="${OUT}${SEP}{\"mac\":\"$mac\",\"ip\":\"${ip:-?}\",\"remaining\":$rem,\"total\":$total,\"used\":$used,\"paused\":false,\"available_coins\":$bank}"
+            _dkeys "$mac" time
+            OUT="${OUT}${SEP}{\"mac\":\"$mac\",\"ip\":\"${ip:-?}\",\"remaining\":$rem,\"total\":$total,\"used\":$used,\"paused\":false,\"available_coins\":$bank${DJ}}"
             SEP=","
             SEEN_MACS="${SEEN_MACS}${mac} "
         done < "$SESSION_DATA"
@@ -1135,10 +1188,31 @@ if echo "$QS" | $BB grep -q "action=sessions"; then
             bank=0
             [ -f "$COIN_BANK_FILE" ] && bank=$($BB awk -v m="$mac" '$1==m{print $2;exit}' "$COIN_BANK_FILE")
             case "$bank" in ''|*[!0-9]*) bank=0 ;; esac
-            OUT="${OUT}${SEP}{\"mac\":\"$mac\",\"ip\":\"${ip:-?}\",\"remaining\":$rem,\"total\":$total,\"used\":$used,\"paused\":true,\"available_coins\":$bank}"
+            _dkeys "$mac" ""
+            _pz=true; [ "$_DRUN" = "1" ] && _pz=false
+            OUT="${OUT}${SEP}{\"mac\":\"$mac\",\"ip\":\"${ip:-?}\",\"remaining\":$rem,\"total\":$total,\"used\":$used,\"paused\":$_pz,\"available_coins\":$bank${DJ}}"
             SEP=","
             SEEN_MACS="${SEEN_MACS}${mac} "
         done < "$USERS_FILE"
+    fi
+    # A MAC listed only because it holds data (nothing above surfaced it): its own row, time numbers 0,
+    # "paused" = no data running. Added to SEEN_MACS so the coins-only loop below skips it.
+    if [ "$D_REL" = "1" ]; then
+        for _tok in $DMAP; do
+            mac="${_tok%%=*}"
+            case "$SEEN_MACS" in *" ${mac} "*) continue ;; esac
+            ip=""
+            [ -f /tmp/hotspot_ip_map.txt ] && ip=$($BB grep "^$mac " /tmp/hotspot_ip_map.txt | $BB awk '{print $2}' | head -1)
+            [ -z "$ip" ] && ip=$($BB awk -v m="$mac" '$4==m{print $1;exit}' /proc/net/arp 2>/dev/null)
+            bank=0
+            [ -f "$COIN_BANK_FILE" ] && bank=$($BB awk -v m="$mac" '$1==m{print $2;exit}' "$COIN_BANK_FILE")
+            case "$bank" in ''|*[!0-9]*) bank=0 ;; esac
+            _dkeys "$mac" ""
+            _pz=true; [ "$_DRUN" = "1" ] && _pz=false
+            OUT="${OUT}${SEP}{\"mac\":\"$mac\",\"ip\":\"${ip:-?}\",\"remaining\":0,\"total\":0,\"used\":0,\"paused\":$_pz,\"available_coins\":$bank${DJ}}"
+            SEP=","
+            SEEN_MACS="${SEEN_MACS}${mac} "
+        done
     fi
     # A MAC that inserted coins below the minimum tier has no active/paused
     # session at all until it crosses one — nothing above would otherwise
@@ -1151,7 +1225,8 @@ if echo "$QS" | $BB grep -q "action=sessions"; then
             [ "$bank" -gt 0 ] || continue
             case "$SEEN_MACS" in *" ${mac} "*) continue ;; esac
             ip=$($BB awk -v m="$mac" '$4==m{print $1;exit}' /proc/net/arp 2>/dev/null)
-            OUT="${OUT}${SEP}{\"mac\":\"$mac\",\"ip\":\"${ip:-?}\",\"remaining\":0,\"total\":0,\"used\":0,\"paused\":false,\"coins_only\":true,\"available_coins\":$bank}"
+            _dkeys "$mac" ""
+            OUT="${OUT}${SEP}{\"mac\":\"$mac\",\"ip\":\"${ip:-?}\",\"remaining\":0,\"total\":0,\"used\":0,\"paused\":false,\"coins_only\":true,\"available_coins\":$bank${DJ}}"
             SEP=","
         done < "$COIN_BANK_FILE"
     fi
@@ -3830,7 +3905,19 @@ if echo "$QS" | $BB grep -q "action=hotspot_stats"; then
     fi
     _income=$(/lmepisowifi/hotspot/income.sh get 2>/dev/null)
     [ -n "$_income" ] || _income='{"daily":0,"monthly":0,"yearly":0,"total":0,"synced":false}'
-    ok_json "{\"running\":${_running},\"sessions\":${_sessions},\"income\":${_income}}"
+    # Data sessions (spec 2.6): "sessions" becomes time + data, and time_sessions / data_sessions are
+    # added, only when data is relevant; otherwise this reply is byte-identical to today's.
+    _dkeys_json=""
+    if data_rel; then
+        _dsess=0
+        if [ -f "${DATA_ACTIVE_FILE:-/tmp/data_active.txt}" ]; then
+            _dsess=$($BB grep -c '.' "${DATA_ACTIVE_FILE:-/tmp/data_active.txt}" 2>/dev/null)
+            [ -n "$_dsess" ] || _dsess=0
+        fi
+        _dkeys_json=",\"time_sessions\":${_sessions},\"data_sessions\":${_dsess}"
+        _sessions=$(( _sessions + _dsess ))
+    fi
+    ok_json "{\"running\":${_running},\"sessions\":${_sessions},\"income\":${_income}${_dkeys_json}}"
 fi
 
 # ================================================================
