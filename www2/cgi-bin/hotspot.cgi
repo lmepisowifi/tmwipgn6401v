@@ -2002,14 +2002,25 @@ if echo "$QS" | $BB grep -q "action=data_import"; then
     mkdir -p "$HDATA"
     DROP_TMP=$(mktemp /tmp/data_import_drop.XXXXXX)
     $BB awk '{ print $1 }' "$IMPORT_TMP" > "$DROP_TMP"
+    # The pause functions can FAIL (datalib.sh: data_pause_all returns 1 when it cannot take DATA_LOCK
+    # and then cut nothing; data_pause_mac returns 1 and removes nothing). Writing DATA_FILE while a
+    # session still runs would split its live row from its balance, so a failed pause stops the whole
+    # import before anything is written.
+    _DI_FAIL=""
     if [ "$MODE" = "overwrite" ]; then
         [ -f "$DF" ] && $BB awk '{ print $1 }' "$DF" >> "$DROP_TMP"
-        data_pause_all
+        data_pause_all || _DI_FAIL=1
     else
         while read -r _dmac _; do
             [ -n "$_dmac" ] || continue
-            [ -f "${DATA_ACTIVE_FILE:-/tmp/data_active.txt}" ] && $BB grep -q "^$_dmac " "${DATA_ACTIVE_FILE:-/tmp/data_active.txt}" && data_pause_mac "$_dmac"
+            [ -f "${DATA_ACTIVE_FILE:-/tmp/data_active.txt}" ] && $BB grep -q "^$_dmac " "${DATA_ACTIVE_FILE:-/tmp/data_active.txt}" || continue
+            data_pause_mac "$_dmac" || { _DI_FAIL=1; break; }
         done < "$IMPORT_TMP"
+    fi
+    if [ -n "$_DI_FAIL" ]; then
+        rm -f "$IMPORT_TMP" "$DROP_TMP"
+        _unlock
+        err_json "try_again"
     fi
 
     data_lock
