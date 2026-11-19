@@ -617,6 +617,31 @@ data_rel() {
     rates_on "$_dr"
 }
 
+# Admin data amounts (spec 2.6 add_data / remove_data / create_session): $1 is the raw text of "mb".
+# Digits only, REJECTED not reduced (1.5 is not 15), 1 to 6 digits, > 0. Sets MB_ERR ("" | missing_mb |
+# bad_mb) and MB_BYTES (mb * 1,000,000, in awk: byte counts never go through shell arithmetic, D-7).
+parse_mb() {
+    MB_ERR=""; MB_BYTES=0
+    if [ -z "$1" ]; then MB_ERR=missing_mb; return 1; fi
+    case "$1" in *[!0-9]*) MB_ERR=bad_mb; return 1 ;; esac
+    _pm=$(printf '%s' "$1" | $BB sed 's/^0*//')
+    if [ -z "$_pm" ] || [ "${#_pm}" -gt 6 ]; then MB_ERR=bad_mb; return 1; fi
+    MB_BYTES=$($BB awk -v m="$_pm" 'BEGIN { printf "%.0f", m * 1000000 }')
+}
+
+# grant_data (datalib.sh) leaves its reason in DATA_GRANT_REASON. Two families (spec 8.3 rule 4, D-36):
+#   no_class | whitelisted | rules    the balance IS credited and stays PAUSED: only the start failed
+#   lock | commit | args | no_rvd     NOTHING was credited
+# grant_err prints the error name an admin reply uses for the second family.
+grant_err() {
+    case "$1" in
+        lock|commit) echo try_again ;;
+        no_rvd)      echo data_unavailable ;;
+        '')          echo grant_failed ;;
+        *)           echo "$1" ;;
+    esac
+}
+
 # Resolve a wlan* netdev name to its WLAN(1)_MBSSIB_TBL row and report
 # whether wlanbasic has it disabled. Naming per lmehspt.sh/wan-repurpose.cgi:
 #   wlan0 / wlan1        → main AP   (idx 0)
@@ -1250,6 +1275,7 @@ if echo "$QS" | $BB grep -q "action=kick"; then
     ACTIVITY_FILE="/tmp/hotspot_activity.txt"
     UPTIME=$($BB awk '{print int($1)}' /proc/uptime)
     PAUSED="false"
+    K_DATA=0; _K_DAF="${DATA_ACTIVE_FILE:-/tmp/data_active.txt}"
 
     _lock
     # Kick == PAUSE: move the device out of RAM active and into the flash master database
@@ -1279,6 +1305,27 @@ if echo "$QS" | $BB grep -q "action=kick"; then
         # AUTO_RESUME_ENABLED can't silently resume it.
         [ -f "$AUTO_PAUSED_FILE" ] && { $BB grep -vx "$MAC" "$AUTO_PAUSED_FILE" > /tmp/kick_ap.tmp 2>/dev/null; $BB mv /tmp/kick_ap.tmp "$AUTO_PAUSED_FILE"; }
         PAUSED="true"
+
+    # A MAC that is running DATA has no SESSION_DATA row, yet the iptables lines below delete its
+    # rules unconditionally; and a kick must PAUSE it, keeping the balance (spec 2.6, [E], [B]).
+    # data_pause_mac (datalib.sh, _lock held by this CGI) takes DATA_LOCK itself with a BOUNDED wait
+    # (D-38), snapshots first, moves the row to DATA_FILE with its frozen bucket, removes the two
+    # iptables rules and drops the active row; the QoS class stays (D-36, A-29). It can FAIL (lock or
+    # flush) and then removes NOTHING and the session keeps running: that is reported, and nothing
+    # below runs (cutting the rules of a session whose row is still there would split the two).
+    elif [ -f "$_K_DAF" ] && $BB grep -q "^$MAC " "$_K_DAF" 2>/dev/null && type data_pause_mac >/dev/null 2>&1; then
+        if ! data_pause_mac "$MAC"; then
+            _unlock; err_json "try_again"
+        fi
+        K_DATA=1
+        # The alert's figures: the exact balance as paused (DATA_PAUSED_REMAIN) and the TOTAL of the
+        # row the pause just wrote.
+        K_DREM="${DATA_PAUSED_REMAIN:-0}"
+        K_DTOT=$($BB awk -v m="$MAC" '$1==m { print $3; exit }' "${DATA_FILE:-$HDATA/data_balances.txt}" 2>/dev/null)
+        case "$K_DREM" in ''|*[!0-9]*) K_DREM=0 ;; esac
+        case "$K_DTOT" in ''|*[!0-9]*) K_DTOT=$K_DREM ;; esac
+        [ -f "$AUTO_PAUSED_FILE" ] && { $BB grep -vx "$MAC" "$AUTO_PAUSED_FILE" > /tmp/kick_ap.tmp 2>/dev/null; $BB mv /tmp/kick_ap.tmp "$AUTO_PAUSED_FILE"; }
+        PAUSED="true"
     fi
     _unlock
 
@@ -1297,15 +1344,40 @@ if echo "$QS" | $BB grep -q "action=kick"; then
         . /lmepisowifi/hotspot/notify_templates.sh
         _P_ACTIVE=$($BB grep -c '.' "$SESSION_DATA" 2>/dev/null)
         [ -n "$_P_ACTIVE" ] || _P_ACTIVE=0
-        _P_MSG=$(tpl_render "$TPL_SESSION_PAUSED" \
-            reason "Manually" \
-            remainingtime "$(_fmt_secs "$REM")" \
-            totaltime "$(_fmt_secs "$K_TOT")" \
-            mac "$MAC" \
-            activeusrcount "${_P_ACTIVE:-0}")
-        ( /lmepisowifi/hotspot/notify.sh "$_P_MSG" "" session_paused "$MAC" >/dev/null 2>&1 </dev/null & )
+        # activeusrcount counts the running data sessions too (spec 8.x, the /kick alert row).
+        if [ -f "$_K_DAF" ]; then
+            _P_D=$($BB grep -c '.' "$_K_DAF" 2>/dev/null)
+            [ -n "$_P_D" ] && _P_ACTIVE=$(( _P_ACTIVE + _P_D ))
+        fi
+        if [ "$K_DATA" = "1" ]; then
+            # The data wording is TPL_DATA_SESSION_PAUSED (T2, notify_templates.sh): until it exists no
+            # alert is sent rather than a time-shaped message with a byte count in it.
+            if [ -n "${TPL_DATA_SESSION_PAUSED:-}" ]; then
+                _KDR="$K_DREM"; _KDT="$K_DTOT"
+                if type _fmt_bytes >/dev/null 2>&1; then _KDR=$(_fmt_bytes "$K_DREM"); _KDT=$(_fmt_bytes "$K_DTOT"); fi
+                _P_MSG=$(tpl_render "$TPL_DATA_SESSION_PAUSED" \
+                    reason "Manually" \
+                    remainingdata "$_KDR" \
+                    totaldata "$_KDT" \
+                    mac "$MAC" \
+                    activeusrcount "${_P_ACTIVE:-0}")
+                ( /lmepisowifi/hotspot/notify.sh "$_P_MSG" "" session_paused "$MAC" >/dev/null 2>&1 </dev/null & )
+            fi
+        else
+            _P_MSG=$(tpl_render "$TPL_SESSION_PAUSED" \
+                reason "Manually" \
+                remainingtime "$(_fmt_secs "$REM")" \
+                totaltime "$(_fmt_secs "$K_TOT")" \
+                mac "$MAC" \
+                activeusrcount "${_P_ACTIVE:-0}")
+            ( /lmepisowifi/hotspot/notify.sh "$_P_MSG" "" session_paused "$MAC" >/dev/null 2>&1 </dev/null & )
+        fi
     fi
 
+    # "mode":"data" is added on the data branch only; the time reply is untouched.
+    if [ "$K_DATA" = "1" ]; then
+        ok_json "{\"ok\":true,\"mac\":\"$MAC\",\"paused\":$PAUSED,\"mode\":\"data\"}"
+    fi
     ok_json "{\"ok\":true,\"mac\":\"$MAC\",\"paused\":$PAUSED}"
 fi
 
@@ -1324,8 +1396,12 @@ if echo "$QS" | $BB grep -q "action=add_time"; then
     ADD=$(( MINS * 60 ))
     UPTIME=$($BB awk '{print int($1)}' /proc/uptime)
     FOUND=0
+    # A MAC that is running DATA gets its time as a BALANCE only (D-8, A-35): a paused time row is
+    # extended or created, no live row and no rules, so the mode never changes under the customer.
+    DATA_RUN=0; _AT_DAF="${DATA_ACTIVE_FILE:-/tmp/data_active.txt}"
 
     _lock
+    [ -f "$_AT_DAF" ] && $BB grep -q "^$MAC " "$_AT_DAF" 2>/dev/null && DATA_RUN=1
     # Active session -> update RAM and Flash
     if [ -f "$SESSION_DATA" ] && $BB grep -q "^$MAC " "$SESSION_DATA"; then
         $BB awk -v m="$MAC" -v add="$ADD" -v up="$UPTIME" '
@@ -1366,8 +1442,14 @@ if echo "$QS" | $BB grep -q "action=add_time"; then
         FOUND=1
     fi
 
-    # No existing session -> create a fresh active one
-    if [ "$FOUND" -eq 0 ]; then
+    # No existing session -> create a fresh active one (a PAUSED balance row for a MAC running data)
+    if [ "$FOUND" -eq 0 ] && [ "$DATA_RUN" = "1" ]; then
+        mkdir -p "$HDATA"; touch "$USERS_FILE"
+        if _users_file_stage_excl "$MAC"; then
+            echo "$MAC paused $ADD $ADD $(_fmt_secs "$ADD")" >> "${USERS_FILE}.tmp"
+            _users_file_commit
+        fi
+    elif [ "$FOUND" -eq 0 ]; then
         mkdir -p "$HDATA"; touch "$SESSION_DATA"; touch "$USERS_FILE"
         echo "$MAC $(( UPTIME + ADD )) $ADD" >> "$SESSION_DATA"
         
@@ -1382,6 +1464,9 @@ if echo "$QS" | $BB grep -q "action=add_time"; then
     _unlock
 
     CREATED="false"; [ "$FOUND" -eq 0 ] && CREATED="true"
+    if [ "$DATA_RUN" = "1" ]; then
+        ok_json "{\"ok\":true,\"mac\":\"$MAC\",\"added\":$ADD,\"created\":$CREATED,\"balance_only\":true}"
+    fi
     ok_json "{\"ok\":true,\"mac\":\"$MAC\",\"added\":$ADD,\"created\":$CREATED}"
 fi
 
@@ -1396,9 +1481,16 @@ if echo "$QS" | $BB grep -q "action=create_session"; then
     read -n "$CONTENT_LENGTH" POST_DATA
     MAC=$(printf '%s' "$POST_DATA" | $BB sed -n 's/.*mac=\([^&]*\).*/\1/p' | urldecode | $BB tr 'A-Z' 'a-z' | $BB tr -cd 'a-f0-9:')
     MINS=$(printf '%s' "$POST_DATA" | $BB sed -n 's/.*minutes=\([^&]*\).*/\1/p' | $BB tr -cd '0-9')
+    # New optional fields (spec 2.6): mode=time|data (default time) and mb (data). Anchored extractor.
+    SES_MODE=$(printf '%s' "$POST_DATA" | $BB tr '&' '\n' | $BB grep '^mode=' | $BB sed 's/^mode=//' | head -1)
+    SES_MB=$(printf '%s' "$POST_DATA" | $BB tr '&' '\n' | $BB grep '^mb=' | $BB sed 's/^mb=//' | head -1)
+    [ -z "$SES_MODE" ] && SES_MODE="time"
+    case "$SES_MODE" in time|data) ;; *) err_json "bad_mode" ;; esac
     [ -z "$MAC" ]  && err_json "missing_mac"
-    [ -z "$MINS" ] && err_json "missing_minutes"
-    [ "$MINS" -le 0 ] 2>/dev/null && err_json "bad_minutes"
+    if [ "$SES_MODE" = "time" ]; then
+        [ -z "$MINS" ] && err_json "missing_minutes"
+        [ "$MINS" -le 0 ] 2>/dev/null && err_json "bad_minutes"
+    fi
 
     # Manual entry has no ARP/DHCP source to sanity-check against (every
     # other action here only ever sees MACs the router itself already
@@ -1409,17 +1501,50 @@ if echo "$QS" | $BB grep -q "action=create_session"; then
         *) err_json "bad_mac" ;;
     esac
 
-    ADD=$(( MINS * 60 ))
+    if [ "$SES_MODE" = "data" ]; then
+        # There is no "missing_mb" here: an absent amount is a bad one (spec 2.6 lists bad_mb only).
+        parse_mb "$SES_MB" || err_json "bad_mb"
+        type grant_data >/dev/null 2>&1 || err_json "data_unavailable"
+    else
+        ADD=$(( MINS * 60 ))
+    fi
     UPTIME=$($BB awk '{print int($1)}' /proc/uptime)
 
     _lock
     # Duplicate guard: same two places add_time checks for an existing
     # session (live RAM table, then the flash-persisted paused row).
+    # A MAC is in one mode at a time: a time session is refused when the MAC has a live or paused
+    # time row OR runs data; a data session when it already has a data row OR runs time.
+    _CS_DAF="${DATA_ACTIVE_FILE:-/tmp/data_active.txt}"; _CS_DF="${DATA_FILE:-$HDATA/data_balances.txt}"
     if [ -f "$SESSION_DATA" ] && $BB grep -q "^$MAC " "$SESSION_DATA"; then
         _unlock; err_json "session_exists"
     fi
-    if [ -f "$USERS_FILE" ] && $BB grep -q "^$MAC paused " "$USERS_FILE"; then
-        _unlock; err_json "session_exists"
+    if [ "$SES_MODE" = "time" ]; then
+        if [ -f "$USERS_FILE" ] && $BB grep -q "^$MAC paused " "$USERS_FILE"; then
+            _unlock; err_json "session_exists"
+        fi
+        if [ -f "$_CS_DAF" ] && $BB grep -q "^$MAC " "$_CS_DAF"; then
+            _unlock; err_json "session_exists"
+        fi
+    else
+        if { [ -f "$_CS_DF" ] && $BB grep -q "^$MAC " "$_CS_DF"; } || { [ -f "$_CS_DAF" ] && $BB grep -q "^$MAC " "$_CS_DAF"; }; then
+            _unlock; err_json "session_exists"
+        fi
+        # grant_data (datalib.sh): guarded DATA_FILE write, active row, nat + HOTSPOT_FWD rules, class check.
+        if ! grant_data "$MAC" "$MB_BYTES" 0 0 RESUME; then
+            _CS_WHY="$DATA_GRANT_REASON"
+            _unlock
+            case "$_CS_WHY" in
+                no_class|whitelisted|rules)
+                    # The balance WAS credited and stays paused; only the start failed. The spec's error
+                    # names are kept, and "credited":true says what the admin would otherwise discover
+                    # later in the list.
+                    ok_json "{\"ok\":false,\"error\":\"$_CS_WHY\",\"credited\":true}" ;;
+                *) err_json "$(grant_err "$_CS_WHY")" ;;
+            esac
+        fi
+        _unlock
+        ok_json "{\"ok\":true,\"mac\":\"$MAC\",\"added_bytes\":$MB_BYTES}"
     fi
 
     mkdir -p "$HDATA"; touch "$SESSION_DATA"; touch "$USERS_FILE"
@@ -1435,6 +1560,108 @@ if echo "$QS" | $BB grep -q "action=create_session"; then
     _unlock
 
     ok_json "{\"ok\":true,\"mac\":\"$MAC\",\"added\":$ADD}"
+fi
+
+# ================================================================
+# POST ?action=add_data   body: mac=xx:xx:..&mb=N
+# Adds N MB (1,000,000 bytes each) to a MAC's data balance (spec 2.6). Running data: added to the
+# live row and to DATA_FILE; any other state: added to the PAUSED balance, creating it. A data
+# session is STARTED only for a MAC with no balance in either mode that runs nothing (the add-time
+# parity rule; every other state is balance-only, D-8) and only if a class exists. grant_data
+# (datalib.sh) does the guarded writes, the active row and the rules.
+# ================================================================
+if echo "$QS" | $BB grep -q "action=add_data"; then
+    read -n "$CONTENT_LENGTH" POST_DATA
+    MAC=$(printf '%s' "$POST_DATA" | $BB tr '&' '\n' | $BB grep '^mac=' | $BB sed 's/^mac=//' | head -1 | urldecode | $BB tr 'A-Z' 'a-z' | $BB tr -cd 'a-f0-9:')
+    ADD_MB=$(printf '%s' "$POST_DATA" | $BB tr '&' '\n' | $BB grep '^mb=' | $BB sed 's/^mb=//' | head -1)
+    [ -z "$MAC" ] && err_json "missing_mac"
+    parse_mb "$ADD_MB" || err_json "$MB_ERR"
+    case "$MAC" in
+        [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) ;;
+        *) err_json "bad_mac" ;;
+    esac
+    type grant_data >/dev/null 2>&1 || err_json "data_unavailable"
+    _AD_DAF="${DATA_ACTIVE_FILE:-/tmp/data_active.txt}"; _AD_DF="${DATA_FILE:-$HDATA/data_balances.txt}"
+
+    _lock
+    AD_RUN=0; AD_HAS_DATA=0; AD_HAS_TIME=0; AD_CREATED=false; AD_STARTED=false
+    [ -f "$_AD_DAF" ] && $BB grep -q "^$MAC " "$_AD_DAF" && AD_RUN=1
+    [ -f "$_AD_DF" ]  && $BB grep -q "^$MAC " "$_AD_DF"  && AD_HAS_DATA=1
+    { [ -f "$SESSION_DATA" ] && $BB grep -q "^$MAC " "$SESSION_DATA"; } && AD_HAS_TIME=1
+    { [ -f "$USERS_FILE" ] && $BB grep -q "^$MAC " "$USERS_FILE"; } && AD_HAS_TIME=1
+    if [ "$AD_RUN" = "1" ]; then
+        grant_data "$MAC" "$MB_BYTES" 0 0 BALANCE_ONLY || { _AD_WHY="$DATA_GRANT_REASON"; _unlock; err_json "$(grant_err "$_AD_WHY")"; }
+    elif [ "$AD_HAS_DATA" = "0" ] && [ "$AD_HAS_TIME" = "0" ]; then
+        # Nothing at all yet: start a session if the class and rules allow it. A RESUME that could not
+        # START (no_class, whitelisted, rules) has still CREDITED the balance, paused (D-36): that is
+        # a success with started:false and is never granted a second time. Any other reason means
+        # nothing was credited: an error.
+        if grant_data "$MAC" "$MB_BYTES" 0 0 RESUME; then
+            AD_STARTED=true; AD_CREATED=true
+        else
+            _AD_WHY="$DATA_GRANT_REASON"
+            case "$_AD_WHY" in
+                no_class|whitelisted|rules) AD_CREATED=true ;;
+                *) _unlock; err_json "$(grant_err "$_AD_WHY")" ;;
+            esac
+        fi
+    else
+        grant_data "$MAC" "$MB_BYTES" 0 0 BALANCE_ONLY || { _AD_WHY="$DATA_GRANT_REASON"; _unlock; err_json "$(grant_err "$_AD_WHY")"; }
+        [ "$AD_HAS_DATA" = "0" ] && AD_CREATED=true
+    fi
+    _unlock
+    ok_json "{\"ok\":true,\"mac\":\"$MAC\",\"added_bytes\":$MB_BYTES,\"created\":$AD_CREATED,\"started\":$AD_STARTED}"
+fi
+
+# ================================================================
+# POST ?action=remove_data   body: mac=xx:xx:..&mb=N
+# Subtracts N MB from REMAIN and TOTAL with a FLOOR of 1,000,000 bytes on REMAIN (kick or
+# remove_user zero a balance, A-36), keeps TOTAL >= REMAIN, and for a running MAC also updates the
+# live row and clamps its expiring part to REMAIN. The reply's removed_bytes is what was ACTUALLY
+# removed (it can be less than asked at the floor; remove_time echoes the asked amount, S2-8).
+# All byte arithmetic is awk; _lock then DATA_LOCK.
+# ================================================================
+if echo "$QS" | $BB grep -q "action=remove_data"; then
+    read -n "$CONTENT_LENGTH" POST_DATA
+    MAC=$(printf '%s' "$POST_DATA" | $BB tr '&' '\n' | $BB grep '^mac=' | $BB sed 's/^mac=//' | head -1 | urldecode | $BB tr 'A-Z' 'a-z' | $BB tr -cd 'a-f0-9:')
+    RM_MB=$(printf '%s' "$POST_DATA" | $BB tr '&' '\n' | $BB grep '^mb=' | $BB sed 's/^mb=//' | head -1)
+    [ -z "$MAC" ] && err_json "missing_mac"
+    parse_mb "$RM_MB" || err_json "$MB_ERR"
+    type data_lock >/dev/null 2>&1 || err_json "data_unavailable"
+    _RD_DAF="${DATA_ACTIVE_FILE:-/tmp/data_active.txt}"; _RD_DF="${DATA_FILE:-$HDATA/data_balances.txt}"
+
+    _lock
+    data_lock
+    RD_RUN=0
+    [ -f "$_RD_DAF" ] && $BB grep -q "^$MAC " "$_RD_DAF" && RD_RUN=1
+    RD_ROW=""; [ -f "$_RD_DF" ] && RD_ROW=$($BB grep "^$MAC " "$_RD_DF" | head -1)
+    if [ -z "$RD_ROW" ] && [ "$RD_RUN" = "0" ]; then data_unlock; _unlock; err_json "data_not_found"; fi
+    # new REMAIN / TOTAL / removed, all in awk: "NEW_REMAIN NEW_TOTAL REMOVED"
+    RD_LIVE=""; [ "$RD_RUN" = "1" ] && RD_LIVE=$($BB awk -v m="$MAC" '$1==m { print $5; exit }' "$_RD_DAF")
+    RD_RES=$($BB awk -v row="$RD_ROW" -v live="$RD_LIVE" -v subb="$MB_BYTES" 'BEGIN {
+        split(row, f, " ")
+        rem = (live != "") ? live + 0 : f[2] + 0
+        tot = (f[3] != "") ? f[3] + 0 : rem
+        if (tot < rem) tot = rem
+        nr = rem - subb
+        if (nr < 1000000) nr = (rem < 1000000) ? rem : 1000000
+        removed = rem - nr
+        nt = tot - removed
+        if (nt < nr) nt = nr
+        printf "%.0f %.0f %.0f", nr, nt, removed }')
+    RD_NR=${RD_RES%% *}; RD_REST=${RD_RES#* }; RD_NT=${RD_REST%% *}; RD_REMOVED=${RD_REST#* }
+    RD_LM="data"; [ -n "$RD_ROW" ] && RD_LM=$(printf '%s' "$RD_ROW" | $BB awk '{ print ($4 == "time" || $4 == "data") ? $4 : "data" }')
+    if [ "$RD_RUN" = "1" ]; then
+        # live row first (it is the authority while running), then the DATA_FILE mirror
+        $BB awk -v m="$MAC" -v nr="$RD_NR" '$1 == m && !d { d = 1; $5 = sprintf("%.0f", nr); if ($6 + 0 > nr + 0) $6 = sprintf("%.0f", nr) } { print }' "$_RD_DAF" > "${_RD_DAF}.tmp" && $BB mv "${_RD_DAF}.tmp" "$_RD_DAF"
+    fi
+    if _data_file_stage_excl "$MAC"; then
+        echo "$MAC $RD_NR $RD_NT $RD_LM" >> "${_RD_DF}.tmp"
+        _data_file_commit
+    fi
+    data_unlock
+    _unlock
+    ok_json "{\"ok\":true,\"mac\":\"$MAC\",\"removed_bytes\":$RD_REMOVED}"
 fi
 
 # ================================================================
