@@ -631,6 +631,12 @@
     .input-group .form-control:focus { z-index: 3 !important; }
     .input-group .btn { width: auto !important; border-radius: 0 8px 8px 0 !important; margin: 0 !important; }
 
+    /* Mode dropdown (part 4, 4.3). The select is a stock .form-control, so every
+       theme already styles it; these are hooks only. */
+    .mode-wrap { width: 100%; }
+    .mode-select { text-transform: none; letter-spacing: 0; }
+    .mode-select option:disabled { color: var(--text-secondary); }
+
     /* ======================================= LOADING SPINNER ======================================= */
     .portal-spinner {
       width: 34px; height: 34px;
@@ -1049,6 +1055,12 @@
         <div class="d-flex flex-column gap-2">
           <button class="btn btn-free" id="btn-free-login" onclick="doFreeWifi()" style="display:none;">Free WiFi</button>
           <button class="btn btn-coin" id="btn-coin-login" onclick="startCoinFlow(false)" style="display:none;">Insert Coin</button>
+          <div class="mode-wrap" id="mode-wrap-login" style="display:none;">
+            <select class="form-control mode-select" id="mode-select-login" aria-label="Mode" onchange="onModeChange('login')">
+              <option value="time">Time</option>
+              <option value="data">Data</option>
+            </select>
+          </div>
           <button class="btn btn-primary" id="btn-resume" onclick="doResume()" style="display:none;">Resume Time</button>
           <button class="btn btn-rates" id="btn-rates-login" onclick="openRatesModal()" style="display:none;">WiFi Rates</button>
         </div>
@@ -1114,6 +1126,12 @@
 
         <div class="d-flex flex-column gap-2">
           <button class="btn btn-coin" id="btn-coin-status" onclick="startCoinFlow(true)" style="display:none;">Insert Coin</button>
+          <div class="mode-wrap" id="mode-wrap-status" style="display:none;">
+            <select class="form-control mode-select" id="mode-select-status" aria-label="Mode" onchange="onModeChange('status')">
+              <option value="time">Time</option>
+              <option value="data">Data</option>
+            </select>
+          </div>
           <button class="btn btn-danger" id="btn-pause" onclick="doLogout()">Pause Time</button>
           <button class="btn btn-rates" id="btn-rates-status" onclick="openRatesModal()" style="display:none;">WiFi Rates</button>
         </div>
@@ -1556,6 +1574,10 @@ var _lastS            = null;    // the last status.sh reply (S, part 2 2.1); re
 var _userSel          = null;    // the mode the customer picked in the paused view's dropdown (4.1.2 selMode)
 var _selMode          = 'time';  // the mode the main display and the Resume button refer to
 var _retryID          = null;    // the one pending status retry (4.6 rule 4)
+var _dataPollID       = null;    // 4.6: exactly one of _timerID and _dataPollID is active while a mode runs
+var _dataZeroID       = null;    // 4.6 rule 7: the 1 s re-check while a data row reads 0 and is still running
+var _modeBusy         = false;   // a mode switch (4.3.3) is in flight
+var _ownChangeUntil   = 0;       // Date.now() before which a change of the running mode was the customer's own action
 
 /* ────────────────────────────────────────────────────────────────
    Utilities
@@ -1735,6 +1757,109 @@ function retryStatusSoon() {
   if (_retryID) return;
   _retryID = setTimeout(function() { _retryID = null; checkStatus(); }, 1500);
 }
+
+/* 4.3.1: the dropdown. Updated in place; a <select> that has focus is never
+   rebuilt or reassigned (a rebuild closes the native picker on many phones). */
+function renderModeSelects(d, f, selM) {
+  ['login', 'status'].forEach(function(which) {
+    var wrap = document.getElementById('mode-wrap-' + which);
+    var sel  = document.getElementById('mode-select-' + which);
+    if (!wrap || !sel) return;
+    wrap.style.display = f.selectorShown ? 'block' : 'none';
+    sel.options[0].disabled = !(f.timeUsable || selM === 'time');
+    sel.options[1].disabled = !(f.dataUsable || selM === 'data');
+    if (!_modeBusy && sel.value !== selM && document.activeElement !== sel) sel.value = selM;
+  });
+}
+
+var _modeMsgs = {
+  no_data_balance:   'You have no data balance to switch to.',
+  no_paused_session: 'You have no time balance to switch to.',
+  no_class:          "Can't start data on this device yet. Please try again in a moment.",
+  whitelisted:       'This device has unlimited access.'
+};
+
+/* 4.3.2 / 4.3.3: the dropdown changed. Paused: only selMode and the display
+   change, no request. Running: switch now. */
+function onModeChange(which) {
+  var sel = document.getElementById('mode-select-' + which);
+  if (!sel || !_lastS) return;
+  if (which === 'login') {
+    _userSel = sel.value;
+    var f = portalFlags(_lastS);
+    var m = pickSelMode(_lastS, f);
+    if (pausedShown(_lastS, f)) renderPausedView(_lastS, f, m);
+    renderOtherBalance(_lastS, f, m);
+    renderModeSelects(_lastS, f, m);
+    return;
+  }
+  doSwitchMode(sel.value);
+}
+
+function doSwitchMode(to) {
+  if (_modeBusy || !_lastS) return;
+  var running = portalFlags(_lastS).running;
+  if (running === 'none' || to === running) return;
+  var sel = document.getElementById('mode-select-status');
+  var pb  = document.getElementById('btn-pause');
+  _modeBusy = true;
+  if (sel) sel.disabled = true;
+  if (pb)  pb.disabled = true;
+  function done() {
+    _modeBusy = false;
+    if (sel) sel.disabled = false;
+    if (pb)  pb.disabled = false;
+  }
+  function failed(msg) {
+    done();
+    if (sel) sel.value = running;
+    toastr.error(msg);
+  }
+  // The old mode keeps running until the server answers (a failed switch never
+  // leaves the MAC in neither mode), so nothing is stopped here.
+  fetch('/cgi-bin/login.sh', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'resume=1&mode=' + to
+  })
+  .then(function(r) { return r.json(); })
+  .then(function(d) {
+    if (d.ok) {
+      done();
+      _ownChangeUntil = Date.now() + 10000;
+      checkStatus();
+      toastr.success(to === 'data' ? 'Switched to Data.' : 'Switched to Time.');
+    } else {
+      failed(_modeMsgs[d.error] || "Couldn't switch. Please try again.");
+    }
+  })
+  .catch(function() { failed('Connection error.'); });
+}
+
+/* 4.6: while data runs and the tab is visible, poll status every DATA_POLL_MS.
+   Time counts down in the browser, so nothing polls while time runs. */
+function stopDataPoll() {
+  if (_dataPollID) { clearInterval(_dataPollID); _dataPollID = null; }
+  if (_dataZeroID) { clearTimeout(_dataZeroID);  _dataZeroID = null; }
+}
+
+function syncDataPoll(d, f) {
+  if (f.legacy || f.running !== 'data' || document.hidden) { stopDataPoll(); return; }
+  if (!(d.data_remaining > 0)) {
+    // Rule 7: a row the meter has not cut off yet reads 0 while still running.
+    // Re-check after 1 s, instead of the interval, until the reply changes.
+    if (_dataPollID) { clearInterval(_dataPollID); _dataPollID = null; }
+    if (!_dataZeroID) _dataZeroID = setTimeout(function() { _dataZeroID = null; checkStatus(); }, 1000);
+    return;
+  }
+  if (_dataZeroID) { clearTimeout(_dataZeroID); _dataZeroID = null; }
+  if (!_dataPollID) _dataPollID = setInterval(checkStatus, DATA_POLL_MS);
+}
+
+// A hidden tab does not poll; the handler above refreshes once on return.
+document.addEventListener('visibilitychange', function() {
+  if (document.hidden) stopDataPoll();
+});
 
 function fmtExp(mins) {
   var d = Math.floor(mins / 1440);
@@ -1955,6 +2080,7 @@ function checkStatus() {
     .then(function(d) {
       var f = portalFlags(d);
       var selM = pickSelMode(d, f);
+      _lastS = d;     // before anything below: doResume(true) reads it
       updateAvailCoinsRow(d);
       _reloadAfterTimeAdded = (d.reload_after_time_added === true || d.reload_after_time_added === '1' || d.reload_after_time_added === 1);
       if (d.logged_in) {
@@ -2007,7 +2133,8 @@ function checkStatus() {
         if (!_coinSID && !_queuePollID && !_coinPendingWait) show('v-login');
       }
       renderOtherBalance(d, f, selM);
-      _lastS = d;
+      renderModeSelects(d, f, selM);
+      syncDataPoll(d, f);
     })
     .catch(function() { 
       retryStatusSoon();
@@ -2169,15 +2296,20 @@ function doFreeWifi() {
 }
 
 function doResume(auto) {
+  // Time-only: today's body. Otherwise the mode is explicit (4.3.4), and a
+  // silent auto-resume can only ever start time (4.3.5).
+  var body = 'resume=1';
+  if (_lastS && !portalFlags(_lastS).legacy) body += '&mode=' + (auto ? 'time' : _selMode);
   fetch('/cgi-bin/login.sh', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: 'resume=1'
+    body: body
   })
   .then(function(r) { return r.json(); })
   .then(function(d) {
     _autoResuming = false;
     if (d.ok) {
+      _ownChangeUntil = Date.now() + 10000;
       show('v-status');
       // Same captive-portal-compatibility reload as the coin-success path
       // (see RELOAD_AFTER_TIME_ADDED_ENABLED) — applies to both a manual
@@ -2193,7 +2325,10 @@ function doResume(auto) {
     } else {
       var msgs = {
         no_mac: "Can't detect your device MAC.",
-        no_paused_session: "No paused session found. It may have expired."
+        no_paused_session: "No paused session found. It may have expired.",
+        no_data_balance: _modeMsgs.no_data_balance,
+        no_class: _modeMsgs.no_class,
+        whitelisted: _modeMsgs.whitelisted
       };
       toastr.error(msgs[d.error] || 'Failed to resume session.');
     }
@@ -2281,6 +2416,7 @@ function doAddTime() {
 }
 
 function doLogout() {
+  _ownChangeUntil = Date.now() + 10000;
   if (_timerID) { clearInterval(_timerID); _timerID = null; }
 
   fetch('/cgi-bin/logout.sh', {
