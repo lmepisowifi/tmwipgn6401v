@@ -614,7 +614,19 @@ case "$DBYTES" in 0|'') ;; *)
     $BB chmod 600 /tmp/coin_strikes.txt 2>/dev/null
     _GM=RESUME
     $BB grep -q "^$CLIENT_MAC " "$SESSION_FILE" 2>/dev/null && _GM=BALANCE_ONLY
-    if type grant_data >/dev/null 2>&1 && grant_data "$CLIENT_MAC" "$DBYTES" "$DEXP" "$DVALID" "$_GM"; then
+    # Hold DATA_LOCK around the grant with a BOUNDED wait (5 s). datalib's contract: a caller that holds it keeps it throughout and the rvd_* calls
+    # inside grant_data then do not wait for it. Without this, rvd_resolve's own unbounded data_lock could keep this CGI, and the session _lock it
+    # holds, waiting up to the 30 s failsafe. Lock order: _lock, then DATA_LOCK (spec 8.3 rule 4).
+    _GOT=0; DATA_GRANT_REASON=""
+    if type grant_data >/dev/null 2>&1 && type data_lock >/dev/null 2>&1; then
+        if data_lock "${DATA_CGI_POLLS:-50}"; then
+            grant_data "$CLIENT_MAC" "$DBYTES" "$DEXP" "$DVALID" "$_GM" && _GOT=1
+            data_unlock
+        else
+            DATA_GRANT_REASON=lock
+        fi
+    fi
+    if [ "$_GOT" = 1 ]; then
         DATA_GRANTED=1
         [ "$_GM" = BALANCE_ONLY ] && DATA_NOTE=balance_only
     else
