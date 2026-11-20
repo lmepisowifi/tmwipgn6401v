@@ -1035,6 +1035,10 @@
               <span class="sv" id="l-snr">--</span>
             </div>
           </div>
+          <div class="session-row" id="l-other-row" style="display:none;">
+            <span class="sk" id="l-other-k">Data balance</span>
+            <span class="sv" id="l-other-v">--</span>
+          </div>
           <div class="session-row" id="l-coins-row" style="display:none;">
             <span class="sk">Available Coins</span>
             <span class="sv" id="l-coins" style="color: var(--coin-val-color);">--</span>
@@ -1097,6 +1101,10 @@
               <span class="sk">SNR</span>
               <span class="sv" id="s-snr">--</span>
             </div>
+          </div>
+          <div class="session-row" id="s-other-row" style="display:none;">
+            <span class="sk" id="s-other-k">Data balance</span>
+            <span class="sv" id="s-other-v">--</span>
           </div>
           <div class="session-row" id="s-coins-row" style="display:none;">
             <span class="sk">Available Coins</span>
@@ -1541,6 +1549,14 @@ var _pendingFromStatus = false;  // fromStatus flag stashed while the picker is 
 var _wlanRefreshID    = null;    // polls WLAN signal stats while the Connection dropdown is open
 var _wlanRefreshPrefix = null;   // which view ('s'/'l') owns the open dropdown
 
+// Data balances (spec part 4). DATA_POLL_MS is 4.6's poll while data runs and
+// the tab is visible; it is the only recurring status source in data mode.
+var DATA_POLL_MS      = 5000;
+var _lastS            = null;    // the last status.sh reply (S, part 2 2.1); redraws that need no request read it
+var _userSel          = null;    // the mode the customer picked in the paused view's dropdown (4.1.2 selMode)
+var _selMode          = 'time';  // the mode the main display and the Resume button refer to
+var _retryID          = null;    // the one pending status retry (4.6 rule 4)
+
 /* ────────────────────────────────────────────────────────────────
    Utilities
 ──────────────────────────────────────────────────────────────── */
@@ -1600,6 +1616,124 @@ function updateExpiryNotice(elId, remainSecs, deadlineSecs) {
   var dmins = Math.max(1, Math.ceil(deadlineSecs / 60));
   el.textContent = fmtMinutesLong(mins) + ' expires in ' + fmtMinutesLong(dmins);
   el.style.display = 'block';
+}
+
+/* ────────────────────────────────────────────────────────────────
+   Data balances (spec part 4). Everything here is inert on a time-only
+   install: status.sh then has no data_enabled key ("legacy", 4.1.2) and every
+   view, label and request is today's.
+──────────────────────────────────────────────────────────────── */
+
+/* Decimal units (D-7), always rounded down, so the page never promises more
+   than remains and a non-zero balance never shows as 0 (4.1.3). */
+function fmtBytes(n) {
+  n = Math.floor(Number(n));
+  if (!(n > 0)) return '0 MB';
+  if (n < 1000)       return '<1 KB';
+  if (n < 1000000)    return Math.floor(n / 1000) + ' KB';
+  if (n < 1000000000) return Math.floor(n / 1000000) + ' MB';
+  var g = Math.floor(n / 100000000) / 10;
+  return (g % 1 === 0 ? String(g) : g.toFixed(1)) + ' GB';
+}
+
+/* Data twin of updateExpiryNotice: "<bytes> expires in <time>", hidden when
+   either number is 0. */
+function updateExpiryNoticeData(elId, remBytes, deadlineSecs) {
+  var el = document.getElementById(elId);
+  if (!el) return;
+  if (!(remBytes > 0) || !(deadlineSecs > 0)) {
+    el.style.display = 'none';
+    return;
+  }
+  var dmins = Math.max(1, Math.ceil(deadlineSecs / 60));
+  el.textContent = fmtBytes(remBytes) + ' expires in ' + fmtMinutesLong(dmins);
+  el.style.display = 'block';
+}
+
+/* 4.1.2: the flags every view is built from. */
+function portalFlags(d) {
+  var f = {};
+  f.legacy       = !Object.prototype.hasOwnProperty.call(d, 'data_enabled');
+  f.timeEnabled  = f.legacy ? true  : !!d.time_enabled;
+  f.dataEnabled  = f.legacy ? false : !!d.data_enabled;
+  f.bothEnabled  = f.timeEnabled && f.dataEnabled;
+  f.timeUsable   = d.remaining > 0;
+  f.dataUsable   = d.data_remaining > 0;
+  f.running      = d.logged_in ? (d.mode === 'data' ? 'data' : 'time') : 'none';
+  f.selectorShown = f.bothEnabled || (f.timeUsable && f.dataUsable);
+  return f;
+}
+
+/* selMode (4.1.2). Running: the running mode. Paused: the customer's last pick
+   in the dropdown if that mode is still usable, else the server's resume_mode. */
+function pickSelMode(d, f) {
+  var m;
+  if (f.running !== 'none') {
+    _userSel = null;            // a running period consumes the paused view's pick
+    m = f.running;
+  } else {
+    m = _userSel;
+    if (!((m === 'time' && f.timeUsable) || (m === 'data' && f.dataUsable))) {
+      m = (d.resume_mode === 'data' || d.resume_mode === 'time')
+            ? d.resume_mode
+            : (f.timeUsable ? 'time' : (f.dataUsable ? 'data' : 'time'));
+    }
+  }
+  _selMode = m;
+  return m;
+}
+
+/* Data display on the same elements the time display uses (4.2 item 1). */
+function setGauge(txtId, fillId, txt, ratio) {
+  var el = document.getElementById(txtId);
+  el.textContent = txt;
+  if (txt.length > 8) el.style.fontSize = '1.6rem';
+  else                el.style.fontSize = '';
+  var fill = document.getElementById(fillId);
+  fill.style.width = (ratio * 100) + '%';
+  if (ratio > 0.4)       fill.style.background = '#4ade80';
+  else if (ratio > 0.15) fill.style.background = '#fbbf24';
+  else                   fill.style.background = '#f87171';
+}
+
+function dataRatio(d) {
+  return (d.data_total > 0) ? Math.min(1, Math.max(0, d.data_remaining / d.data_total)) : 1;
+}
+
+function setMainLabel(viewId, text) {
+  var el = document.querySelector('#' + viewId + ' .time-label-main');
+  if (el) el.textContent = text;
+}
+
+/* 4.2 item 3: the other balance, one .session-row per view. */
+function renderOtherBalance(d, f, selM) {
+  var showData = (selM === 'time');            // time on screen -> the other one is data
+  var usable   = showData ? f.dataUsable : f.timeUsable;
+  var show     = usable || f.selectorShown;
+  ['l', 's'].forEach(function(prefix) {
+    var row = document.getElementById(prefix + '-other-row');
+    if (!row) return;
+    if (!show) { row.style.display = 'none'; return; }
+    document.getElementById(prefix + '-other-k').textContent = showData ? 'Data balance' : 'Time balance';
+    var txt = 'none';
+    if (usable) {
+      txt = showData ? fmtBytes(d.data_remaining) : fmtCountdown(d.remaining);
+      if (d.logged_in) txt += ' (paused)';
+    }
+    document.getElementById(prefix + '-other-v').textContent = txt;
+    row.style.display = 'flex';
+  });
+}
+
+function stopTimer() {
+  if (_timerID) { clearInterval(_timerID); _timerID = null; }
+}
+
+/* 4.6 rule 4: today's retry, but one at a time, so a poll interval on top of
+   it cannot grow a retry chain per failed tick. */
+function retryStatusSoon() {
+  if (_retryID) return;
+  _retryID = setTimeout(function() { _retryID = null; checkStatus(); }, 1500);
 }
 
 function fmtExp(mins) {
@@ -1819,13 +1953,27 @@ function checkStatus() {
   fetch(url, { cache: 'no-store' })
     .then(function(r) { return r.json(); })
     .then(function(d) {
+      var f = portalFlags(d);
+      var selM = pickSelMode(d, f);
       updateAvailCoinsRow(d);
       _reloadAfterTimeAdded = (d.reload_after_time_added === true || d.reload_after_time_added === '1' || d.reload_after_time_added === 1);
       if (d.logged_in) {
         renderDeviceInfo(d, 's');
         if (!_coinSID && !_queuePollID && !_coinPendingWait) show('v-status');
-        startTimer(d.remaining, d.total, d.used);
-        updateExpiryNotice('status-expiry-notice', d.expiring_remaining, d.expiring_deadline_secs);
+        document.getElementById('btn-pause').textContent = (f.running === 'data') ? 'Pause Data' : 'Pause Time';
+        if (f.running === 'data') {
+          // Data cannot count down in the browser (4.6): no local timer, the
+          // figure is the server's, and a time countdown left over from before
+          // a switch must not keep writing over it.
+          stopTimer();
+          setMainLabel('v-status', 'remaining data');
+          setGauge('time-txt', 'prog-fill', fmtBytes(d.data_remaining), dataRatio(d));
+          updateExpiryNoticeData('status-expiry-notice', d.data_expiring_remaining, d.data_expiring_deadline_secs);
+        } else {
+          setMainLabel('v-status', 'remaining time');
+          startTimer(d.remaining, d.total, d.used);
+          updateExpiryNotice('status-expiry-notice', d.expiring_remaining, d.expiring_deadline_secs);
+        }
       } else {
         renderDeviceInfo(d, 'l');
         // Free WiFi button/hint (status.sh only sends free_* while the admin
@@ -1845,29 +1993,8 @@ function checkStatus() {
         var loginTitle = document.getElementById('login-title');
         var loginSub   = document.getElementById('login-sub');
 
-        if (d.has_paused && d.remaining > 0) {
-          loginTitle.textContent = 'Time Paused';
-          loginSub.textContent   = 'You can click the Resume Time Button to continue surfing.';
-          
-          document.getElementById('resume-progress-wrap').style.display = '';
-          updateExpiryNotice('resume-expiry-notice', d.expiring_remaining, d.expiring_deadline_secs);
-          
-          var resumeStr = fmtCountdown(d.remaining);
-          var resumeEl = document.getElementById('resume-time');
-          resumeEl.textContent = resumeStr;
-          
-          // Match the font resizing logic used in updateDisplay()
-          if (resumeStr.length > 8) resumeEl.style.fontSize = '1.6rem';
-          else                      resumeEl.style.fontSize = '';
-          
-          var ratio = (d.total > 0) ? Math.max(0, d.remaining / d.total) : 1;
-          var rFill = document.getElementById('resume-prog-fill');
-          rFill.style.width = (ratio * 100) + '%';
-          if (ratio > 0.4)       rFill.style.background = '#4ade80';
-          else if (ratio > 0.15) rFill.style.background = '#fbbf24';
-          else                   rFill.style.background = '#f87171';
-          
-          document.getElementById('btn-resume').style.display = 'block';
+        if (pausedShown(d, f)) {
+          renderPausedView(d, f, selM);
         } else {
           loginTitle.textContent = 'Disconnected';
           loginSub.textContent   = freeAvail
@@ -1879,10 +2006,55 @@ function checkStatus() {
         }
         if (!_coinSID && !_queuePollID && !_coinPendingWait) show('v-login');
       }
+      renderOtherBalance(d, f, selM);
+      _lastS = d;
     })
     .catch(function() { 
-      setTimeout(checkStatus, 1500); 
+      retryStatusSoon();
     });
+}
+
+/* The paused view is shown when something is usable and nothing runs. A legacy
+   reply keeps today's test (a paused time row). */
+function pausedShown(d, f) {
+  return f.legacy ? !!(d.has_paused && d.remaining > 0)
+                  : !!(d.has_paused && (f.timeUsable || f.dataUsable));
+}
+
+/* The paused view for selM (4.2). Also called from the dropdown, from the
+   cached reply, with no request (4.3.2). */
+function renderPausedView(d, f, selM) {
+  var nm = (selM === 'data') ? 'Data' : 'Time';
+  document.getElementById('login-title').textContent = nm + ' Paused';
+  document.getElementById('login-sub').textContent   = 'You can click the Resume ' + nm + ' Button to continue surfing.';
+
+  document.getElementById('resume-progress-wrap').style.display = '';
+
+  if (selM === 'data') {
+    updateExpiryNoticeData('resume-expiry-notice', d.data_expiring_remaining, d.data_expiring_deadline_secs);
+    setGauge('resume-time', 'resume-prog-fill', fmtBytes(d.data_remaining), dataRatio(d));
+  } else {
+    updateExpiryNotice('resume-expiry-notice', d.expiring_remaining, d.expiring_deadline_secs);
+
+    var resumeStr = fmtCountdown(d.remaining);
+    var resumeEl = document.getElementById('resume-time');
+    resumeEl.textContent = resumeStr;
+
+    // Match the font resizing logic used in updateDisplay()
+    if (resumeStr.length > 8) resumeEl.style.fontSize = '1.6rem';
+    else                      resumeEl.style.fontSize = '';
+
+    var ratio = (d.total > 0) ? Math.max(0, d.remaining / d.total) : 1;
+    var rFill = document.getElementById('resume-prog-fill');
+    rFill.style.width = (ratio * 100) + '%';
+    if (ratio > 0.4)       rFill.style.background = '#4ade80';
+    else if (ratio > 0.15) rFill.style.background = '#fbbf24';
+    else                   rFill.style.background = '#f87171';
+  }
+
+  var rb = document.getElementById('btn-resume');
+  rb.textContent = 'Resume ' + nm;
+  rb.style.display = 'block';
 }
 
 /* ────────────────────────────────────────────────────────────────
