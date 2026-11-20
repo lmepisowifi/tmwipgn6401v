@@ -1863,12 +1863,12 @@ document.addEventListener("visibilitychange", function() {
     
     // Pause portal audio by suspending the hardware audio context, 
     // EXCLUDING when the insert coin window is open (e.g. user switching to GCash)
-    if (!isCoinWindowOpen && _audioCtx.state === 'running') {
+    if (!isCoinWindowOpen && _audioCtx && _audioCtx.state === 'running') {
       _audioCtx.suspend();
     }
   } else {
     // Resume the exact playback position when returning to the portal
-    if (!_audioMuted && _audioCtx.state === 'suspended') {
+    if (!_audioMuted && _audioCtx && _audioCtx.state === 'suspended') {
       var p = _audioCtx.resume();
       if (p && p.catch) p.catch(function(){}); // Catch autoplay policy errors if no interaction happened yet
     }
