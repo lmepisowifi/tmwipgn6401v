@@ -331,6 +331,13 @@ html body #v-status .d-flex .btn {
   width: 100%;
   max-width: 295px;
 }
+/* the Time / Data dropdown: the stack centres its items, so without this the
+   wrapper shrinks to the select's own width instead of matching the buttons */
+html body #mode-wrap-login,
+html body #mode-wrap-status {
+  width: 100%;
+  max-width: 295px;
+}
 
 /* Cancel in the coin window: red, like Pause */
 html body #btn-coin-cancel {

@@ -411,6 +411,9 @@ html body #btn-rates-login,
 html body #btn-rates-status          { order: 1; }
 html body #btn-pause,
 html body #btn-resume                { order: 2; }
+/* the Time / Data dropdown sits directly above Pause (Resume), same width */
+html body #mode-wrap-login,
+html body #mode-wrap-status          { order: 2; width: 280px; max-width: 100%; }
 html body #btn-coin-login,
 html body #btn-coin-status           { order: 3; }
 html body #v-login .d-flex .btn,
