@@ -266,7 +266,35 @@ set_global() {
 }
 
 # ── hotspot lifecycle (unchanged behavior) ─────────────────────────────────
+# Data-based rates (spec 7.4.2 R2a): a running data customer's balance is counted in RAM and the kill below leaves no
+# snapshot, so save it first with the installed datalib.sh (data_flush_all: the live balances into hotspot_data/data_balances.txt;
+# nobody is paused). Subshell, because datalib.sh and coin_config.env define many globals. Bounded: the library's own wait for
+# DATA_LOCK is about 3 s, this loop gives the whole job MOD_DATA_WAIT seconds (default 5), then the stop goes on regardless, so a lock held by
+# someone else never hangs an install, update or uninstall (D-38). Does nothing when no data session is running or the library is
+# not there (an older hotspot). Runs in mod_prestop, so at an uninstall the library is still on disk.
+hotspot_data_flush() {
+    [ -f "$ROOT/hotspot/datalib.sh" ] || return 0
+    [ -s "${DATA_ACTIVE_FILE:-/tmp/data_active.txt}" ] || return 0
+    (
+        [ -f /tmp/coin_config.env ] && . /tmp/coin_config.env
+        . "$ROOT/hotspot/datalib.sh" || exit 1
+        type data_flush_all >/dev/null 2>&1 || exit 1
+        _data_self_pid                          # a background subshell must name its own PID in DATA_LOCK
+        DATA_LOCK_POLLS=30                      # tenth-seconds
+        data_flush_all
+    ) >/dev/null 2>&1 &
+    _hdf_pid=$!; _hdf_i=0
+    while kill -0 "$_hdf_pid" 2>/dev/null && [ "$_hdf_i" -lt "${MOD_DATA_WAIT:-5}" ]; do sleep 1; _hdf_i=$((_hdf_i + 1)); done
+    if kill -0 "$_hdf_pid" 2>/dev/null; then
+        kill "$_hdf_pid" 2>/dev/null; wait "$_hdf_pid" 2>/dev/null
+        logger -t module_ctl "hotspot_stop: data flush still running after ${_hdf_i}s, stopping anyway" 2>/dev/null
+        return 0
+    fi
+    wait "$_hdf_pid" 2>/dev/null
+    return 0
+}
 hotspot_stop() {
+    hotspot_data_flush
     [ -f /tmp/hotspot_watchdog.pid ] && { kill -9 "$(cat /tmp/hotspot_watchdog.pid)" 2>/dev/null; rm -f /tmp/hotspot_watchdog.pid; }
     [ -f /tmp/hotspot_dhcp.pid ] && { kill -9 "$(cat /tmp/hotspot_dhcp.pid)" 2>/dev/null; rm -f /tmp/hotspot_dhcp.pid; }
     for _pid in $($BB ps | $BB grep httpd | $BB grep -v grep | $BB grep -F "hotspot/httpd.conf" | $BB awk '{print $1}'); do
