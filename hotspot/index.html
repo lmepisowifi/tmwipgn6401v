@@ -1595,6 +1595,7 @@ var _cfg              = null;    // the last coin.sh?action=config reply (C, par
 var _chooseOpen       = false;   // the choose view (4.4.3) is what the coin window shows
 var _convertBusy      = false;   // a convert request is in flight
 var _chooseState      = null;    // {amount, pm, pb} the choose view is drawn from
+var _prevRun          = null;    // the running mode of the previous non-legacy reply (4.8.3 compares it with the next)
 var _ownChangeUntil   = 0;       // Date.now() before which a change of the running mode was the customer's own action
 
 /* ────────────────────────────────────────────────────────────────
@@ -1767,6 +1768,34 @@ function renderOtherBalance(d, f, selM) {
 
 function stopTimer() {
   if (_timerID) { clearInterval(_timerID); _timerID = null; }
+}
+
+/* 4.8.3 (and 4.7.6): the page compares the previous reply with the next one.
+   Only a mode that really ran out counts: its own balance is 0 in the new
+   reply (a pause, an idle pause or a kick leaves the balance), and the change
+   is not the customer's own Pause, switch or Resume. */
+function noteRunChange(d, f) {
+  var prev = _prevRun;
+  _prevRun = f.legacy ? null : f.running;
+  if (f.legacy || !prev || prev === 'none' || f.running === prev) return;
+  if (Date.now() < _ownChangeUntil) return;
+  if (prev === 'time' ? f.timeUsable : f.dataUsable) return;
+  var P = (prev === 'data') ? 'Data' : 'Time';
+  var O = (prev === 'data') ? 'Time' : 'Data';
+  if (f.running !== 'none') {
+    // an auto-switch put the customer on the other mode
+    toastr.info(P + ' ran out. Switched to ' + O + '.');
+    if (_chooseOpen) closeCoinModalUI();
+    return;
+  }
+  if (f.timeUsable || f.dataUsable) {
+    // nothing runs and the other mode is usable: the customer stays paused
+    toastr.warning('Your ' + P.toLowerCase() + ' ran out. Tap Resume ' + O + ' to use your ' + O.toLowerCase() + '.');
+    return;
+  }
+  toastr.warning('Your ' + P.toLowerCase() + ' ran out.');
+  // both empty: the choose view opens by itself when there are coins to spend (4.8.3, O4-4)
+  if (coinMode() === 'both' && (parseInt(d.available_coins, 10) || 0) > 0) openChooseFromBank(true);
 }
 
 /* 4.6 rule 4: today's retry, but one at a time, so a poll interval on top of
@@ -1991,7 +2020,11 @@ function tickTimer() {
     clearInterval(_timerID);
     _timerID = null;
     updateDisplay(0, _sessionTotal);
-    document.getElementById('time-txt').textContent = 'Expired';
+    // 4.7.6: with auto-switch effective and data usable the 0 state is a switch, not an expiry
+    var zl = 'Expired';
+    if (_cfg && _cfg.auto_switch === true && coinMode() === 'both' && _lastS &&
+        !portalFlags(_lastS).legacy && _lastS.data_remaining > 0) zl = 'Switching...';
+    document.getElementById('time-txt').textContent = zl;
     setTimeout(function() { checkStatus(); }, 3000);
   } else {
     updateDisplay(currentRemaining, _sessionTotal);
@@ -2157,6 +2190,7 @@ function checkStatus() {
       renderOtherBalance(d, f, selM);
       renderModeSelects(d, f, selM);
       syncDataPoll(d, f);
+      noteRunChange(d, f);
     })
     .catch(function() { 
       retryStatusSoon();
@@ -2361,6 +2395,31 @@ function doResume(auto) {
   });
 }
 
+/* 6.9.2: the toast for a voucher reply that carries the new keys. null for a
+   reply without type: that is a time voucher and keeps today's behaviour. */
+function voucherToast(d) {
+  if (d.type !== 'time' && d.type !== 'data') return null;
+  if (d.type === 'time') {
+    if (d.balance_only === true)
+      return ['success', 'Added to your time balance: ' + fmtCountdown(d.remaining) + ' in total. You are still using data.'];
+    return ['success', d.stacked
+      ? '\u2714\ufe0f Time stacked! ' + fmtCountdown(d.remaining) + ' remaining total.'
+      : '\u2714\ufe0f Connected! '    + fmtCountdown(d.remaining) + ' remaining.'];
+  }
+  var added = fmtBytes(d.data_added);
+  if (d.balance_only === true)
+    return ['success', 'Added ' + added + ' to your data balance. You are still using time.'];
+  if (d.online === false) {
+    var why = {
+      no_class:    'Your device could not be set up for data yet. Tap Resume Data to try again.',
+      whitelisted: 'This device has unlimited access.',
+      rules:       'It could not be started right now. Tap Resume Data to try again.'
+    }[d.reason];
+    return ['warning', 'Data added: ' + added + '. It is saved in your balance.' + (why ? ' ' + why : '')];
+  }
+  return ['success', 'Data added: ' + added + '. ' + fmtBytes(d.data_remaining) + ' left.'];
+}
+
 function doLogin() {
   var code = document.getElementById('login-code').value.trim().toUpperCase();
   if (!code) { toastr.error('Please enter a voucher code.'); return; }
@@ -2374,8 +2433,11 @@ function doLogin() {
   .then(function(d) {
     if (d.ok) {
       document.getElementById('login-code').value = '';
-      show('v-status');
+      var lvt = voucherToast(d);
+      // A data voucher that left nothing running stays on this view (4.5 item 2).
+      if (!(lvt && d.online === false)) show('v-status');
       checkStatus();
+      if (lvt) toastr[lvt[0]](lvt[1]);
     } else if (d.error === 'voucher_suspended') {
       var vmins = d.wait_minutes || 1;
       toastr.error('Too many wrong voucher codes. Please wait ' + vmins + ' more minute' + (vmins !== 1 ? 's' : '') + '.');
@@ -2387,6 +2449,7 @@ function doLogin() {
         expired:   'This voucher has expired and can no longer be redeemed.',
         no_internet:'No internet connection right now — voucher redemption is temporarily unavailable.',
         voucher_disabled:'Voucher redemption is currently unavailable.',
+        try_again:'Something went wrong — please try again.',
         cooldown:'Too many attempts. Please wait a moment.'
       };
       toastr.error(msgs[d.error] || 'Something went wrong — please try again.');
@@ -2412,7 +2475,9 @@ function doAddTime() {
       document.getElementById('add-code').value = '';
       checkStatus();
 
-      toastr.success(
+      var avt = voucherToast(d);
+      if (avt) toastr[avt[0]](avt[1]);
+      else toastr.success(
         d.stacked
           ? '\u2714\ufe0f Time stacked! ' + fmtCountdown(d.remaining) + ' remaining total.'
           : '\u2714\ufe0f Connected! '    + fmtCountdown(d.remaining) + ' remaining.'
@@ -2427,6 +2492,7 @@ function doAddTime() {
         expired: 'This voucher has expired.',
         no_internet:'No internet connection right now — voucher redemption is temporarily unavailable.',
         voucher_disabled:'Voucher redemption is currently unavailable.',
+        try_again:'Something went wrong — please try again.',
         cooldown:'Too many attempts. Please wait a moment.'
       };
       toastr.error(msgs[d.error] || 'Error — please try again.');
