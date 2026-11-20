@@ -637,6 +637,14 @@
     .mode-select { text-transform: none; letter-spacing: 0; }
     .mode-select option:disabled { color: var(--text-secondary); }
 
+    /* Choose view of the coin window (4.4.3) and the tappable Available Coins row (4.4.4) */
+    .coin-choose { display: flex; flex-direction: column; gap: 8px; }
+    .coin-choose[hidden], .coin-win-head[hidden], .coin-bar-bg[hidden] { display: none !important; }
+    .convert-sub { display: block; font-size: 0.78em; font-weight: 400; text-transform: none; letter-spacing: 0; opacity: 0.85; margin-top: 2px; }
+    .coin-row-tap { cursor: pointer; }
+    .coin-row-tap:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 1px; }
+    .rates-block-title { font-size: 12px; font-weight: 700; color: var(--text-primary); text-transform: uppercase; letter-spacing: 0.06em; margin-top: 4px; }
+
     /* ======================================= LOADING SPINNER ======================================= */
     .portal-spinner {
       width: 34px; height: 34px;
@@ -1183,7 +1191,7 @@
       <button class="rates-modal-close" onclick="closeRatesModal()" aria-label="Close">&times;</button>
     </div>
     <div class="rates-modal-body">
-      <p class="rates-modal-sub">Amount | Time </p>
+      <p class="rates-modal-sub" id="rates-sub">Amount | Time </p>
       <div class="rates-list" id="rates-list"></div>
     </div>
   </div>
@@ -1205,11 +1213,11 @@
 <div class="coin-modal-overlay" id="coin-modal-overlay">
   <div class="coin-modal">
     <div class="rates-modal-header">
-      <span class="rates-modal-title">· Insert Coin</span>
+      <span class="rates-modal-title" id="coin-modal-title">· Insert Coin</span>
       <button class="rates-modal-close" onclick="closeCoinModal()" aria-label="Close">&times;</button>
     </div>
     <div class="rates-modal-body">
-      <p class="rates-modal-sub">Drop coins into the slot now.</p>
+      <p class="rates-modal-sub" id="coin-modal-sub">Drop coins into the slot now.</p>
 
       <div class="coin-display">
         <div class="coin-amount-row">
@@ -1230,6 +1238,12 @@
       <div class="coin-reconnect" id="coin-reconnect" role="status" aria-live="polite" hidden>
         <span class="coin-reconnect-spinner" aria-hidden="true"></span>
         <span class="coin-reconnect-txt">Reconnecting to coin slot&hellip; your coins are safe and the timer is paused.</span>
+      </div>
+
+      <div class="coin-choose" id="coin-choose" hidden>
+        <button class="btn btn-primary" id="btn-convert-time" onclick="doConvert('time')"><span class="convert-lbl">Convert to Time</span><span class="convert-sub" id="convert-time-sub"></span></button>
+        <button class="btn btn-primary" id="btn-convert-data" onclick="doConvert('data')"><span class="convert-lbl">Convert to Data</span><span class="convert-sub" id="convert-data-sub"></span></button>
+        <button class="btn btn-outline-secondary" id="btn-coin-notnow" onclick="closeChoose()">Not now</button>
       </div>
 
       <button class="btn btn-coin-done" id="btn-coin-done" onclick="doCoinDone()" disabled>Done</button>
@@ -1577,6 +1591,10 @@ var _retryID          = null;    // the one pending status retry (4.6 rule 4)
 var _dataPollID       = null;    // 4.6: exactly one of _timerID and _dataPollID is active while a mode runs
 var _dataZeroID       = null;    // 4.6 rule 7: the 1 s re-check while a data row reads 0 and is still running
 var _modeBusy         = false;   // a mode switch (4.3.3) is in flight
+var _cfg              = null;    // the last coin.sh?action=config reply (C, part 2 2.2)
+var _chooseOpen       = false;   // the choose view (4.4.3) is what the coin window shows
+var _convertBusy      = false;   // a convert request is in flight
+var _chooseState      = null;    // {amount, pm, pb} the choose view is drawn from
 var _ownChangeUntil   = 0;       // Date.now() before which a change of the running mode was the customer's own action
 
 /* ────────────────────────────────────────────────────────────────
@@ -2061,10 +2079,14 @@ function updateAvailCoinsRow(d) {
     var val = document.getElementById(prefix + '-coins');
     if (!row || !val) return;
     if (amt > 0) {
-      val.textContent = '\u20B1' + amt;
+      // Both types enabled: the row opens the choose view (4.4.4). Else read-only, as today.
+      var tap = (coinMode() === 'both');
+      val.textContent = '\u20B1' + amt + (tap ? ' \u203a' : '');
       row.style.display = 'flex';
+      setCoinRowTap(row, tap);
     } else {
       row.style.display = 'none';
+      setCoinRowTap(row, false);
     }
   });
 }
@@ -2469,13 +2491,15 @@ function checkCoinEnabled(pendingRetries) {
   fetch('/cgi-bin/coin.sh?action=config', { cache: 'no-store' })
     .then(function(r) { return r.json(); })
     .then(function(d) {
+      _cfg = d;
+      if (_lastS) updateAvailCoinsRow(_lastS);   // the Available Coins row depends on which types are enabled
       var on = d.enabled === true;
       // Insert Coin: needs the coin acceptor ON *and* at least one configured
       // NodeMCU (nothing to insert a coin into otherwise).
       var haveNodes = Array.isArray(d.nodemcus) && d.nodemcus.length > 0;
       // WiFi Rates: shown whenever rates are configured, independent of the
       // coin on/off toggle (coin.sh returns the rates string in both states).
-      var hasRates = !!(d.rates && d.rates.trim());
+      var hasRates = !!((d.rates && d.rates.trim()) || (d.data_rates && d.data_rates.trim()));
       ['btn-coin-login', 'btn-coin-status'].forEach(function(id) {
         var el = document.getElementById(id);
         if (el) el.style.display = (on && haveNodes) ? 'block' : 'none';
@@ -2594,7 +2618,59 @@ function renderRatesList(ratesStr) {
   });
 }
 
+/* 4.4.7: with a data rate, one block per enabled type; a heading only when both
+   are enabled. Time-only keeps renderRatesList and today's text. */
+function renderRatesBlocks(c) {
+  var list = document.getElementById('rates-list');
+  if (!list) return;
+  list.innerHTML = '';
+  var sub = document.getElementById('rates-sub');
+  if (sub) sub.style.display = 'none';
+  var both = (c.time_enabled === true && c.data_enabled === true);
+  var any = false;
+  function block(name, str, isData) {
+    var pairs = ratePairs(str);
+    if (!pairs.length) return;
+    any = true;
+    if (both) {
+      var h = document.createElement('div');
+      h.className = 'rates-block-title';
+      h.textContent = name;
+      list.appendChild(h);
+    }
+    var sh = document.createElement('p');
+    sh.className = 'rates-modal-sub';
+    sh.style.marginBottom = '0';
+    sh.textContent = 'Amount | ' + name;
+    list.appendChild(sh);
+    pairs.forEach(function(pair) {
+      var kv = pair.split(':');
+      var row = document.createElement('div');
+      row.className = 'rates-row';
+      var pesoEl = document.createElement('span');
+      pesoEl.className = 'rp';
+      pesoEl.textContent = '\u20b1' + kv[0];
+      var valEl = document.createElement('span');
+      valEl.className = 'rt';
+      valEl.textContent = isData ? fmtBytes(Math.floor(parseFloat(kv[1]) * 1000000 + 0.5)) : fmtMinutesLong(kv[1]);
+      row.appendChild(pesoEl);
+      row.appendChild(valEl);
+      list.appendChild(row);
+    });
+  }
+  if (c.time_enabled !== false) block('Time', c.rates, false);
+  if (c.data_enabled === true) block('Data', c.data_rates, true);
+  if (!any) list.innerHTML = '<div class="rates-empty">No rates configured.</div>';
+}
+
 function openRatesModal() {
+  if (_cfg && _cfg.data_enabled === true) {
+    renderRatesBlocks(_cfg);
+    document.getElementById('rates-modal-overlay').classList.add('open');
+    return;
+  }
+  var rsub = document.getElementById('rates-sub');
+  if (rsub) rsub.style.display = '';
   if (_cachedRates) {
     renderRatesList(_cachedRates);
     document.getElementById('rates-modal-overlay').classList.add('open');
@@ -2606,6 +2682,7 @@ function openRatesModal() {
     .then(function(r) { return r.json(); })
     .then(function(d) {
       _cachedRates = d.rates || '';
+      if (d.data_enabled === true) { _cfg = d; renderRatesBlocks(d); return; }
       renderRatesList(_cachedRates);
     })
     .catch(function() { });
@@ -2614,6 +2691,270 @@ function openRatesModal() {
 function closeRatesModal() {
   var overlay = document.getElementById('rates-modal-overlay');
   if (overlay) overlay.classList.remove('open');
+}
+
+/* ────────────────────────────────────────────────────────────────
+   Coin — which types exist, previews, choose view, convert (spec 4.4)
+──────────────────────────────────────────────────────────────── */
+/* 'time' (today's flow), 'data' (data-only, 4.4.6) or 'both' (choose flow). The
+   config has time_enabled / data_enabled only when a data rate exists. */
+function coinMode() {
+  var c = _cfg || {};
+  var t = c.time_enabled !== false;
+  var dd = c.data_enabled === true;
+  return (t && dd) ? 'both' : (dd ? 'data' : 'time');
+}
+
+function coinNums(d) {
+  return { m: (typeof d.minutes === 'number') ? d.minutes : 0,
+           b: (typeof d.data_bytes === 'number') ? d.data_bytes : 0 };
+}
+
+/* Is there anything to take yet? Time-only: today's test (minutes). */
+function coinGot(m, b) {
+  var k = coinMode();
+  return (k === 'data') ? b > 0 : ((k === 'both') ? (m > 0 || b > 0) : m > 0);
+}
+
+function coinPreviewText(m, b) {
+  var k = coinMode();
+  if (k === 'both') {
+    if (m > 0 && b > 0) return fmtMinutesLong(m) + ' of time or ' + fmtBytes(b) + ' of data';
+    if (m > 0) return fmtMinutesLong(m) + ' of time';
+    return fmtBytes(b) + ' of data';
+  }
+  if (k === 'data') return fmtBytes(b) + ' Internet Access.';
+  return fmtMinutesLong(m) + ' Internet Access.';
+}
+
+function coinAddedText(m, b) {
+  var k = coinMode();
+  if (k === 'data' || (k === 'both' && !(m > 0))) return fmtBytes(b) + ' added.';
+  return '' + fmtMinutesLong(m) + ' added.';
+}
+
+/* 4.4.4: the page's own preview of what an amount buys, one type at a time:
+   tokens by peso descending (equal pesos keep list order), c = floor(rem / peso). */
+function greedyTotal(ratesStr, amount, isData) {
+  var toks = [];
+  (ratesStr || '').trim().split(/\s+/).filter(Boolean).forEach(function(tok, i) {
+    var kv = tok.split(':');
+    if (kv.length < 2) return;
+    var peso = parseInt(kv[0], 10);
+    var v = isData ? Math.floor(parseFloat(kv[1]) * 1000000 + 0.5) : parseInt(kv[1], 10);
+    if (!(peso > 0) || !(v > 0)) return;
+    toks.push({ peso: peso, v: v, i: i });
+  });
+  toks.sort(function(a, b) { return (b.peso - a.peso) || (a.i - b.i); });
+  var rem = amount, total = 0;
+  toks.forEach(function(t) {
+    var c = Math.floor(rem / t.peso);
+    if (c > 0) { total += c * t.v; rem -= c * t.peso; }
+  });
+  return total;
+}
+
+function smallestPeso(ratesStr) {
+  var min = 0;
+  (ratesStr || '').trim().split(/\s+/).filter(Boolean).forEach(function(tok) {
+    var kv = tok.split(':');
+    var peso = parseInt(kv[0], 10);
+    if (kv.length >= 2 && peso > 0 && (!min || peso < min)) min = peso;
+  });
+  return min;
+}
+
+/* 4.4.7 helpers */
+function ratePairs(str) {
+  return (str || '').trim().split(/\s+/).filter(Boolean).filter(function(t) { return t.split(':').length >= 2; });
+}
+
+function withConfig(cb) {
+  if (_cfg) { cb(_cfg); return; }
+  fetch('/cgi-bin/coin.sh?action=config', { cache: 'no-store' })
+    .then(function(r) { return r.json(); })
+    .then(function(d) { _cfg = d; cb(d); })
+    .catch(function() { });
+}
+
+/* The choose view's two convert buttons from the two previews (4.4.3 item 3). */
+function renderChoose(amount, pm, pb) {
+  _chooseState = { amount: amount, pm: pm, pb: pb };
+  var c = _cfg || {};
+  document.getElementById('coin-amount').textContent = amount;
+  [['time', pm, fmtMinutesLong(pm), c.rates], ['data', pb, fmtBytes(pb), c.data_rates]].forEach(function(k) {
+    var btn = document.getElementById('btn-convert-' + k[0]);
+    btn.querySelector('.convert-lbl').textContent = 'Convert to ' + (k[0] === 'time' ? 'Time' : 'Data');
+    var sub = document.getElementById('convert-' + k[0] + '-sub');
+    if (k[1] > 0) {
+      sub.textContent = k[2];
+      btn.disabled = false;
+    } else {
+      sub.textContent = 'Minimum ₱' + smallestPeso(k[3]);
+      btn.disabled = true;
+    }
+  });
+}
+
+function openChooseView(amount, pm, pb) {
+  var g = function(id) { return document.getElementById(id); };
+  _chooseOpen = true;
+  _convertBusy = false;
+  _hideCoinButtons();
+  g('coin-modal-title').textContent = '· Your Coins';
+  g('coin-modal-sub').textContent = 'Choose what to buy with your coins.';
+  var prev = g('coin-preview');
+  prev.textContent = '';
+  prev.className = 'coin-preview';
+  document.querySelector('.coin-win-head').hidden = true;
+  document.querySelector('.coin-bar-bg').hidden = true;
+  g('coin-reconnect').hidden = true;
+  g('coin-choose').hidden = false;
+  renderChoose(amount, pm, pb);
+  g('coin-modal-overlay').classList.add('open');
+}
+
+/* Back to the insert view: every fresh coin window starts here. */
+function showInsertView() {
+  _chooseOpen = false;
+  var g = function(id) { return document.getElementById(id); };
+  g('coin-choose').hidden = true;
+  document.querySelector('.coin-win-head').hidden = false;
+  document.querySelector('.coin-bar-bg').hidden = false;
+  g('coin-modal-title').textContent = '· Insert Coin';
+  g('coin-modal-sub').textContent = 'Drop coins into the slot now.';
+}
+
+function closeChoose() {
+  _chooseOpen = false;
+  closeCoinModalUI();
+  checkStatus();
+}
+
+/* A poll answered complete with choose:true (4.4.3). */
+function onCoinChoose(d) {
+  _pauseCoinBgMusic();
+  _hideCoinButtons();
+  _coinSID = null;     // the coin session is over (checkStatus's guards must not wait for it)
+  var amount = (typeof d.amount === 'number') ? d.amount : 0;
+  var pm = d.preview_minutes > 0 ? d.preview_minutes : 0;
+  var pb = d.preview_data_bytes > 0 ? d.preview_data_bytes : 0;
+  if (!(pm > 0) && !(pb > 0)) {
+    // Nothing to choose: today's below-minimum branch (4.4.3 item 4).
+    document.getElementById('coin-amount').textContent = amount;
+    toastr.error('Not enough coins yet. Your ₱' + amount + ' is saved under Available Coins.');
+    setTimeout(function() { closeCoinModalUI(); checkStatus(); }, 2000);
+    return;
+  }
+  openChooseView(amount, pm, pb);
+}
+
+/* 4.4.4: reopen the choose view from the Available Coins row, no request but
+   the config when it has not loaded. silent: no toast when nothing is
+   convertible (the automatic opening of 4.8.3). */
+function openChooseFromBank(silent) {
+  if (_coinSID) return;
+  var amt = _lastS ? (parseInt(_lastS.available_coins, 10) || 0) : 0;
+  if (!(amt > 0)) return;
+  withConfig(function(c) {
+    if (!(c.time_enabled === true && c.data_enabled === true)) return;
+    var pm = greedyTotal(c.rates, amt, false);
+    var pb = greedyTotal(c.data_rates, amt, true);
+    if (!(pm > 0) && !(pb > 0)) {
+      if (!silent) toastr.error('Not enough coins yet. Your ₱' + amt + ' is saved under Available Coins.');
+      return;
+    }
+    openChooseView(amt, pm, pb);
+  });
+}
+
+function setCoinRowTap(row, on) {
+  if (on) {
+    row.setAttribute('role', 'button');
+    row.tabIndex = 0;
+    row.classList.add('coin-row-tap');
+    row.onclick = function() { openChooseFromBank(false); };
+    row.onkeydown = function(e) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); openChooseFromBank(false); }
+    };
+  } else if (row.classList.contains('coin-row-tap')) {
+    row.removeAttribute('role');
+    row.removeAttribute('tabindex');
+    row.classList.remove('coin-row-tap');
+    row.onclick = null;
+    row.onkeydown = null;
+  }
+}
+
+/* 4.4.5: turn the banked coins into a balance. */
+function doConvert(to) {
+  if (_convertBusy) return;
+  _convertBusy = true;
+  var bt = document.getElementById('btn-convert-time');
+  var bd = document.getElementById('btn-convert-data');
+  bt.disabled = true;
+  bd.disabled = true;
+  (to === 'data' ? bd : bt).querySelector('.convert-lbl').textContent = 'Converting.';
+  fetch('/cgi-bin/coin.sh?action=convert&to=' + to, { cache: 'no-store' })
+    .then(function(r) { return r.json(); })
+    .then(function(d) { _convertBusy = false; onConvertReply(to, d); })
+    .catch(function() {
+      _convertBusy = false;
+      if (_chooseState) renderChoose(_chooseState.amount, _chooseState.pm, _chooseState.pb);
+      toastr.error('Connection error.');
+    });
+}
+
+function onConvertReply(to, d) {
+  var again = function() { if (_chooseState) renderChoose(_chooseState.amount, _chooseState.pm, _chooseState.pb); };
+  if (!d.ok) {
+    var msgs = {
+      no_coins:      'No coins to convert.',
+      below_minimum: 'Not enough coins for ' + (to === 'data' ? 'data' : 'time') + ' yet.',
+      type_disabled: 'That option is not available.',
+      busy:          'Please try again.',
+      no_mac:        "Can't detect your device MAC."
+    };
+    toastr.error(msgs[d.error] || "Couldn't convert. Please try again.");
+    if (d.error === 'no_coins') closeChoose(); else again();
+    return;
+  }
+  var Tm  = (to === 'data') ? 'Data' : 'Time';
+  var amt = (to === 'data') ? fmtBytes(d.data_bytes) : fmtMinutesLong(d.minutes);
+  var banked = (typeof d.banked === 'number') ? d.banked : 0;
+  var msg, warn = false, online = false;
+  if (d.resumed === true) {
+    msg = amt + " added. You're online on " + Tm + '.';
+    online = true;
+  } else if (d.reason === 'no_class') {
+    msg = amt + ' added. Your device could not be set up for data yet. Tap Resume Data to try again.';
+    warn = true;
+  } else if (d.mode === 'none') {
+    msg = 'Added ' + amt + ' to your ' + Tm + ' balance. Tap Resume to use it.';
+  } else if (d.mode === 'time' || d.mode === 'data') {
+    msg = (d.mode !== to)
+      ? 'Added ' + amt + ' to your ' + Tm + ' balance. You are still using ' + d.mode + '.'
+      : amt + ' added.';
+  } else {
+    msg = amt + ' added.';
+  }
+  // What is left (4.4.5): the view stays open while either type can still be
+  // bought with the leftover pesos, else it closes.
+  var c = _cfg || {};
+  var np = greedyTotal(c.rates, banked, false);
+  var nd = greedyTotal(c.data_rates, banked, true);
+  var keepOpen = !online && (np > 0 || nd > 0);
+  if (!keepOpen && banked > 0) msg += ' ₱' + banked + ' left in Available Coins.';
+  if (warn) toastr.warning(msg); else toastr.success(msg);
+  if (keepOpen) {
+    renderChoose(banked, np, nd);
+    checkStatus();
+  } else if (online && _reloadAfterTimeAdded) {
+    // the same captive-portal-compatibility reload as a coin that brings the device online
+    location.reload();
+  } else {
+    closeChoose();
+  }
 }
 
 /* ────────────────────────────────────────────────────────────────
@@ -2628,17 +2969,20 @@ function openCoinModal() {
   if (recon) recon.hidden = true;
   var barBg = document.querySelector('.coin-bar-bg');
   if (barBg) barBg.classList.remove('paused');
+  showInsertView();
 
   var overlay = document.getElementById('coin-modal-overlay');
   if (overlay) overlay.classList.add('open');
 }
 
 function closeCoinModalUI() {
+  _chooseOpen = false;
   var overlay = document.getElementById('coin-modal-overlay');
   if (overlay) overlay.classList.remove('open');  
 }
 
 function closeCoinModal() {
+  if (_chooseOpen) { closeChoose(); return; }   // the x and Escape; Cancel is hidden in this view
   var cancelBtn = document.getElementById('btn-coin-cancel');
   if (cancelBtn && cancelBtn.disabled) return;
   doCoinCancel();
@@ -2782,11 +3126,13 @@ function doCoinStart(fromStatus, isPolling) {
 
       var resumedAmount  = (typeof d.amount === 'number')  ? d.amount  : 0;
       var resumedMinutes = (typeof d.minutes === 'number') ? d.minutes : 0;
+      var resumedBytes   = (typeof d.data_bytes === 'number') ? d.data_bytes : 0;
+      var resumedGot     = coinGot(resumedMinutes, resumedBytes);   // time-only: minutes > 0, as before
 
       document.getElementById('coin-amount').textContent = resumedAmount;
       var prev = document.getElementById('coin-preview');
-      if (resumedMinutes > 0) {
-        prev.textContent = fmtMinutesLong(resumedMinutes) + ' Internet Access.';
+      if (resumedGot) {
+        prev.textContent = coinPreviewText(resumedMinutes, resumedBytes);
         prev.className = 'coin-preview active';
       } else {
         prev.textContent = 'insert coins to begin';
@@ -2795,7 +3141,7 @@ function doCoinStart(fromStatus, isPolling) {
       
       var doneBtn = document.getElementById('btn-coin-done');
       if (doneBtn) { 
-        doneBtn.disabled = !(resumedMinutes > 0); 
+        doneBtn.disabled = !resumedGot; 
         doneBtn.innerHTML = 'Done';
       }
       
@@ -2807,7 +3153,7 @@ function doCoinStart(fromStatus, isPolling) {
         // (see coin_result.sh), not lost — so Cancel must stay available
         // while resumedAmount > 0 but resumedMinutes is still 0, letting
         // the user cancel and insert more later instead of getting stuck.
-        if (resumedMinutes > 0) {
+        if (resumedGot) {
           cancelBtn.disabled = true;
         } else {
           cancelBtn.disabled = false;
@@ -2991,8 +3337,10 @@ function startCoinPoll() {
             var doneBtn = document.getElementById('btn-coin-done');
             var cancelBtn = document.getElementById('btn-coin-cancel');
             
-            if (d.minutes > 0) {
-              prev.textContent = fmtMinutesLong(d.minutes) + ' Internet Access.';
+            var pn = coinNums(d);
+            var pgot = coinGot(pn.m, pn.b);       // time-only: d.minutes > 0, as before
+            if (pgot) {
+              prev.textContent = coinPreviewText(pn.m, pn.b);
               prev.className = 'coin-preview active';
               if (doneBtn) doneBtn.disabled = false;
             } else {
@@ -3006,7 +3354,7 @@ function startCoinPoll() {
               // just because d.amount > 0 — a below-minimum amount is banked
               // on cancel, so the user should still be able to cancel and
               // insert more later instead of the button disappearing on them.
-              if (d.minutes > 0) {
+              if (pgot) {
                 cancelBtn.disabled = true;
               } else {
                 cancelBtn.disabled = false;
@@ -3063,10 +3411,12 @@ function startCoinPoll() {
           stopCoinPoll();
           _isFinalizing = false;
           _coinReconnecting = false;
+          if (d.choose === true) { onCoinChoose(d); return; }   // both types: the customer chooses (4.4.3)
           document.getElementById('coin-amount').textContent = d.amount;
           var prev2 = document.getElementById('coin-preview');
-          if (d.minutes > 0) {
-            prev2.textContent = '' + fmtMinutesLong(d.minutes) + ' added.';
+          var cn = coinNums(d);
+          if (coinGot(cn.m, cn.b)) {           // time-only: d.minutes > 0, as before
+            prev2.textContent = coinAddedText(cn.m, cn.b);
             prev2.className = 'coin-preview active';
             _pauseCoinBgMusic();
             _hideCoinButtons();
@@ -3082,7 +3432,9 @@ function startCoinPoll() {
           } else {
             _pauseCoinBgMusic();
             _hideCoinButtons();
-            toastr.error("No time granted, there wasn't enough coins inserted.");
+            toastr.error(coinMode() === 'data'
+              ? "No data granted, there wasn't enough coins inserted."
+              : "No time granted, there wasn't enough coins inserted.");
             setTimeout(function() { _coinSID = null; closeCoinModalUI(); checkStatus(); }, 2000);
           }
 
@@ -3099,7 +3451,7 @@ function startCoinPoll() {
                       ? d.amount
                       : (parseInt(document.getElementById('coin-amount').textContent, 10) || 0);
           if (amt > 0) {
-            if (d.minutes > 0) {
+            if (d.minutes > 0 || d.data_bytes > 0) {
               toastr.success('Coinslot unexpectedly disconnected, but your ' + amt + ' peso(s) was saved to the available coins.');
             } else {
               toastr.error('Coinslot session expired.');
@@ -3184,7 +3536,11 @@ function doCoinDone() {
   _pauseCoinBgMusic(); 
 
   var prev = document.getElementById('coin-preview');
-  if (prev) { prev.textContent = 'Adding time.'; prev.className = 'coin-preview active'; }
+  if (prev) {
+    var dk = coinMode();
+    prev.textContent = (dk === 'both') ? 'Saving your coins.' : (dk === 'data' ? 'Adding data.' : 'Adding time.');
+    prev.className = 'coin-preview active';
+  }
 
   fetch('/cgi-bin/coin.sh?action=cancel&sid=' + sid, { cache: 'no-store' })
     .catch(function() { });
