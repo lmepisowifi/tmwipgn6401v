@@ -62,6 +62,17 @@
 # Toggle: MAC_RANDOMIZATION_FIX ("1"/"0", default "1" — see defaults.env,
 # www2 > Hotspot).
 #
+# Data-based rates: when hotspot/datalib.sh is loaded (the four callers source
+# ratevalidity.sh, which loads it), a customer's data balance moves with them
+# too: the DATA_FILE row, its validity row and, for a running data session, the
+# DATA_ACTIVE_FILE row, with new rules and fresh counter baselines for the new
+# MAC (see _mf_data_move). Refused, with both rows left as they are and a line
+# in /tmp/data_conflicts.txt, when both MACs have a data balance (D-11), when
+# the old MAC runs data and the new one time, and, skipping the time move too,
+# when the old MAC runs time and the new one data (a MAC is never in
+# SESSION_FILE and DATA_ACTIVE_FILE at once). Without the library nothing here
+# runs and the behaviour is as before.
+#
 # Sourced (not executed) by login.sh / logout.sh / status.sh / coin.sh.
 # Requires the sourcing script to already define: BB, CLIENT_MAC, _lock,
 # _unlock — all already present at the top of each. SESSION_FILE and
@@ -360,6 +371,93 @@ _mf_reconcile_row() {
     return 0
 }
 
+# ---- data-based rates: moving a customer's data balance to the new MAC (spec 1.2 rule 11, D-11) ----
+# Callers hold _lock. Everything below needs datalib.sh (and rvd_* from ratevalidity.sh): when they are not loaded, or no data row and no
+# running data session exists, each function returns at once and mf_reconcile behaves exactly as before.
+_mf_data_loaded() { command -v data_lock >/dev/null 2>&1 && command -v _data_file_stage_excl >/dev/null 2>&1; }
+_mf_data_has() { [ -s "$1" ] && $BB grep -q "^$2 " "$1" 2>/dev/null; }      # $1 = file, $2 = MAC: the file has a row for it
+# Every refusal is flagged (D-11): one syslog line, and one line "OLD NEW UPTIME" in the tmpfs file the admin Sessions page reads.
+_mf_data_flag() {   # $1 = old, $2 = new, $3 = why
+    local _up _rest
+    read -r _up _rest < /proc/uptime 2>/dev/null; _up=${_up%%.*}
+    printf '%s %s %s\n' "$1" "$2" "${_up:-0}" >> "${DATA_CONFLICTS:-/tmp/data_conflicts.txt}" 2>/dev/null
+    logger -t macfix "data: left $1 and $2 as they are: $3" 2>/dev/null
+}
+# Sets MF_DATA_VERDICT:
+#   ok            move the data row if the old MAC has one
+#   refuse_data   leave both data rows where they are; the time rows are reconciled as usual
+#   refuse_all    the old MAC runs TIME and the new one runs DATA: moving the time session would leave the new MAC in SESSION_FILE and
+#                 DATA_ACTIVE_FILE at once (I-2, A-30), so the session and users moves are skipped too
+_mf_data_check() {   # $1 = old, $2 = new
+    MF_DATA_VERDICT=ok
+    _mf_data_loaded || return 0
+    local _o_act=0 _n_act=0 _o_row=0 _n_row=0 _o_ses=0 _n_ses=0
+    _mf_data_has "$DATA_ACTIVE_FILE" "$1" && _o_act=1
+    _mf_data_has "$DATA_ACTIVE_FILE" "$2" && _n_act=1
+    _mf_data_has "$DATA_FILE" "$1" && _o_row=1
+    _mf_data_has "$DATA_FILE" "$2" && _n_row=1
+    [ -n "$SESSION_FILE" ] && _mf_data_has "$SESSION_FILE" "$1" && _o_ses=1
+    [ -n "$SESSION_FILE" ] && _mf_data_has "$SESSION_FILE" "$2" && _n_ses=1
+    if [ "$_o_ses" = 1 ] && [ "$_n_act" = 1 ]; then
+        MF_DATA_VERDICT=refuse_all; _mf_data_flag "$1" "$2" "the old MAC runs time and the new one runs data"
+    elif [ "$_o_act" = 1 ] && [ "$_n_ses" = 1 ]; then
+        MF_DATA_VERDICT=refuse_data; _mf_data_flag "$1" "$2" "the old MAC runs data and the new one runs time"
+    elif [ "$_o_row" = 1 ] && [ "$_n_row" = 1 ]; then
+        MF_DATA_VERDICT=refuse_data; _mf_data_flag "$1" "$2" "both have a data balance"
+    fi
+    return 0
+}
+# Rename the DATA_FILE row old -> new (every other field untouched). The caller holds DATA_LOCK. Returns 1 and changes nothing on a read error.
+_mf_data_rename_row() {
+    local _row
+    _row=$($BB grep "^$1 " "$DATA_FILE" 2>/dev/null | $BB head -1)
+    [ -n "$_row" ] || return 1
+    _data_file_stage_excl "$1" || return 1
+    printf '%s\n' "${2}${_row#"$1"}" >> "${DATA_FILE}.tmp" && _data_file_commit && return 0
+    $BB rm -f "${DATA_FILE}.tmp" 2>/dev/null; return 1
+}
+# Move the old MAC's data balance (and its running session) to the new MAC. Only after _mf_data_check said ok. Under DATA_LOCK, bounded (5 s), else
+# nothing is changed. A PAUSED balance is just renamed (plus its validity row, rvd_reconcile_mac). A RUNNING session keeps running on the new MAC:
+# exact snapshot and flush first, then the new rules and baselines are read, the rows renamed, the old rules removed (a new MAC means new rules and a new
+# class, spec 3). When the new MAC has no usable class id, or is whitelisted, the session is PAUSED on the new MAC instead (balance kept, customer resumes).
+_mf_data_move() {   # $1 = old, $2 = new
+    local _old="$1" _new="$2" _tk=0 _cid="" _row _rest _rc=0
+    _mf_data_loaded || return 0
+    _mf_data_has "$DATA_FILE" "$_old" || return 0
+    _data_lock_held || { data_lock 50 || { logger -t macfix "data: DATA_LOCK busy, balance of $_old not moved" 2>/dev/null; return 1; }; _tk=1; }
+    if _mf_data_has "$DATA_ACTIVE_FILE" "$_old"; then
+        data_snapshot_mac "$_old"
+        data_flush_all || { _data_unlock_if "$_tk"; return 1; }
+        data_is_whitelisted "$_new" || _cid=$(_data_ip_to_cid "$_new")
+        if [ -z "$_cid" ]; then
+            data_pause_mac "$_old" || { _data_unlock_if "$_tk"; return 1; }        # paused: rules gone, row dropped, balance flushed
+        else
+            if ! _data_rules_add "$_new"; then _data_unlock_if "$_tk"; return 1; fi
+            if ! _data_read_base "$_new" "$_cid"; then
+                [ "$_DATA_NAT_NEW" = 1 ] && iptables -t nat -D HOTSPOT -m mac --mac-source "$_new" -j RETURN 2>/dev/null
+                [ "$_DATA_FWD_NEW" = 1 ] && iptables -t filter -D HOTSPOT_FWD -m mac --mac-source "$_new" -j ACCEPT 2>/dev/null
+                _data_unlock_if "$_tk"; return 1
+            fi
+            _row=$($BB grep "^${_old} " "$DATA_ACTIVE_FILE" 2>/dev/null | $BB head -1)
+            _rest=$(printf '%s' "$_row" | $BB awk '{ printf "%s %s %s %s", $5, $6, $7, $8 }')
+            if ! _mf_data_rename_row "$_old" "$_new"; then
+                [ "$_DATA_NAT_NEW" = 1 ] && iptables -t nat -D HOTSPOT -m mac --mac-source "$_new" -j RETURN 2>/dev/null
+                [ "$_DATA_FWD_NEW" = 1 ] && iptables -t filter -D HOTSPOT_FWD -m mac --mac-source "$_new" -j ACCEPT 2>/dev/null
+                _data_unlock_if "$_tk"; return 1
+            fi
+            _data_active_drop "$_old"
+            _data_active_put "$_new $_cid $DATA_UL_BASE $DATA_DL_BASE $_rest" || _rc=1
+            _data_rules_del "$_old"
+            command -v rvd_reconcile_mac >/dev/null 2>&1 && rvd_reconcile_mac "$_old" "$_new"
+            _data_unlock_if "$_tk"; return $_rc
+        fi
+    fi
+    _mf_data_rename_row "$_old" "$_new" || _rc=1
+    command -v rvd_reconcile_mac >/dev/null 2>&1 && rvd_reconcile_mac "$_old" "$_new"
+    _data_unlock_if "$_tk"
+    return $_rc
+}
+
 mf_reconcile() {
     MF_COOKIE_HEADER=""
     # Shape-check CLIENT_MAC first and UNCONDITIONALLY - ahead of the
@@ -458,7 +556,8 @@ mf_reconcile() {
     _lock
 
     if [ -n "$PREV_MAC" ] && [ "$PREV_MAC" != "$CLIENT_MAC" ]; then
-        if _mf_reconcile_row "$SESSION_FILE" "$PREV_MAC" "$CLIENT_MAC" session; then
+        _mf_data_check "$PREV_MAC" "$CLIENT_MAC"      # data-based rates: MF_DATA_VERDICT (always "ok" when no data is in play)
+        if [ "$MF_DATA_VERDICT" != "refuse_all" ] && _mf_reconcile_row "$SESSION_FILE" "$PREV_MAC" "$CLIENT_MAC" session; then
             iptables -t nat -D HOTSPOT -m mac --mac-source "$PREV_MAC" -j RETURN 2>/dev/null
             iptables -t filter -D HOTSPOT_FWD -m mac --mac-source "$PREV_MAC" -j ACCEPT 2>/dev/null
             iptables -t nat -D HOTSPOT -m mac --mac-source "$CLIENT_MAC" -j RETURN 2>/dev/null
@@ -466,10 +565,11 @@ mf_reconcile() {
             iptables -t nat -I HOTSPOT 1 -m mac --mac-source "$CLIENT_MAC" -j RETURN 2>/dev/null
             iptables -t filter -I HOTSPOT_FWD 1 -m mac --mac-source "$CLIENT_MAC" -j ACCEPT 2>/dev/null
         fi
-        _mf_reconcile_row "$USERS_FILE" "$PREV_MAC" "$CLIENT_MAC" users
+        [ "$MF_DATA_VERDICT" = "refuse_all" ] || _mf_reconcile_row "$USERS_FILE" "$PREV_MAC" "$CLIENT_MAC" users
         _mf_reconcile_row "$MACFIX_BANK_FILE" "$PREV_MAC" "$CLIENT_MAC" bank
         _mf_reconcile_row "$MACFIX_FREE_FILE" "$PREV_MAC" "$CLIENT_MAC" free
         command -v rv_reconcile_mac >/dev/null 2>&1 && rv_reconcile_mac "$PREV_MAC" "$CLIENT_MAC"
+        [ "$MF_DATA_VERDICT" = "ok" ] && _mf_data_move "$PREV_MAC" "$CLIENT_MAC"
         _mf_log_migration "applied" "$MF_FP_ID" "$PREV_MAC" "$CLIENT_MAC"
     fi
 
