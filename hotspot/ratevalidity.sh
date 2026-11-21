@@ -633,13 +633,22 @@ EOT
 # DATA_LOCK, unless this process already holds it. Pair with _rvd_unlock. Not
 # re-entrant on its own flag: the public functions below call only the
 # _..._nl internals, never each other.
+# Bounded wait (D-41 2, spec 5.3): at most RVD_LOCK_POLLS polls of 0.1 s (default
+# 20, about 2 s; a value that is not a number counts as 20, 0 means do not wait),
+# then return 1 and log, instead of waiting behind a stuck live holder until
+# data_lock's 30 s failsafe steals the lock. A caller that already holds
+# DATA_LOCK never waits. A failed rvd_* call is "could not": the caller goes on.
 _rvd_lock() {
     _RVD_LOCKED=0
     type data_lock >/dev/null 2>&1 || return 1
-    local _h=""
+    local _h="" _rp="${RVD_LOCK_POLLS:-20}"
     { read -r _h < "${DATA_LOCK:-/tmp/hotspot_data.lock}/pid"; } 2>/dev/null
     [ -n "$_h" ] && [ "$_h" = "${_DATA_PID:-$$}" ] && return 0
-    data_lock || return 1
+    case "$_rp" in ''|*[!0-9]*) _rp=20 ;; esac
+    if ! data_lock "$_rp"; then
+        logger -t ratevalidity "rvd: DATA_LOCK still busy after ${_rp} polls - call skipped (a validity window may be lost, balance untouched)" 2>/dev/null
+        return 1
+    fi
     _RVD_LOCKED=1
 }
 _rvd_unlock() { [ "${_RVD_LOCKED:-0}" = 1 ] && data_unlock; _RVD_LOCKED=0; return 0; }
