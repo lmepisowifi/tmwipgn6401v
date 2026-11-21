@@ -68,7 +68,8 @@
 # DATA_ACTIVE_FILE row, with new rules and fresh counter baselines for the new
 # MAC (see _mf_data_move). Refused, with both rows left as they are and a line
 # in /tmp/data_conflicts.txt, when both MACs have a data balance (D-11), when
-# the old MAC runs data and the new one time, and, skipping the time move too,
+# the old MAC has a data balance (paused or running) and the new one runs time
+# (D-41, spec 1.2 rule 11), and, skipping the time move too,
 # when the old MAC runs time and the new one data (a MAC is never in
 # SESSION_FILE and DATA_ACTIVE_FILE at once). Without the library nothing here
 # runs and the behaviour is as before.
@@ -385,7 +386,8 @@ _mf_data_flag() {   # $1 = old, $2 = new, $3 = why
 }
 # Sets MF_DATA_VERDICT:
 #   ok            move the data row if the old MAC has one
-#   refuse_data   leave both data rows where they are; the time rows are reconciled as usual
+#   refuse_data   leave both data rows where they are; the time rows are reconciled as usual. Chosen when both MACs have a data row, or the
+#                 old MAC has a data balance (paused or running) and the new one runs time (D-41)
 #   refuse_all    the old MAC runs TIME and the new one runs DATA: moving the time session would leave the new MAC in SESSION_FILE and
 #                 DATA_ACTIVE_FILE at once (I-2, A-30), so the session and users moves are skipped too
 _mf_data_check() {   # $1 = old, $2 = new
@@ -400,8 +402,8 @@ _mf_data_check() {   # $1 = old, $2 = new
     [ -n "$SESSION_FILE" ] && _mf_data_has "$SESSION_FILE" "$2" && _n_ses=1
     if [ "$_o_ses" = 1 ] && [ "$_n_act" = 1 ]; then
         MF_DATA_VERDICT=refuse_all; _mf_data_flag "$1" "$2" "the old MAC runs time and the new one runs data"
-    elif [ "$_o_act" = 1 ] && [ "$_n_ses" = 1 ]; then
-        MF_DATA_VERDICT=refuse_data; _mf_data_flag "$1" "$2" "the old MAC runs data and the new one runs time"
+    elif { [ "$_o_row" = 1 ] || [ "$_o_act" = 1 ]; } && [ "$_n_ses" = 1 ]; then
+        MF_DATA_VERDICT=refuse_data; _mf_data_flag "$1" "$2" "the old MAC has a data balance (paused or running) and the new one runs time"
     elif [ "$_o_row" = 1 ] && [ "$_n_row" = 1 ]; then
         MF_DATA_VERDICT=refuse_data; _mf_data_flag "$1" "$2" "both have a data balance"
     fi
