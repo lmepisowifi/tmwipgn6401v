@@ -1536,7 +1536,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
             printf "Status: 200 OK\r\n"
             printf "Content-Type: text/plain\r\n\r\n"
             printf "REBOOT"
-            ( sleep 3; sync; reboot ) &
+            ( sleep 3; [ -f /lmepisowifi/www2/sh/data_flush_reboot.sh ] && sh /lmepisowifi/www2/sh/data_flush_reboot.sh; sync; reboot ) &
             exit 0
         fi
 
@@ -2554,7 +2554,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
         printf "Status: 200 OK\r\n"
         printf "Content-Type: text/plain\r\n\r\n"
         printf "OK"
-        ( sleep 1; sync; reboot ) &
+        ( sleep 1; [ -f /lmepisowifi/www2/sh/data_flush_reboot.sh ] && sh /lmepisowifi/www2/sh/data_flush_reboot.sh; sync; reboot ) &
         exit 0
     fi
 
