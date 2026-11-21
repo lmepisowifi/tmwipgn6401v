@@ -704,7 +704,9 @@ if [ "${AMOUNT:-0}" -gt 0 ]; then
         _I_Y=$(printf '%s' "$_INCOME" | awk -F'"yearly":'  '{split($2,a,"[,}]"); print a[1]+0}')
         _DAa=$($BB grep -c '.' "$SESSION_FILE" 2>/dev/null); _DAb=$($BB grep -c '.' "$DATA_ACTIVE_FILE" 2>/dev/null)   # a missing file prints nothing: default each to 0
         _ACTIVE=$(( ${_DAa:-0} + ${_DAb:-0} ))
-        _DRM=$($BB awk -v m="$CLIENT_MAC" 'FILENAME == ARGV[1] { if ($1 == m) { r = $5; f = 1 } next } !f && $1 == m { r = $2 } END { printf "%.0f", r + 0 }' "$DATA_ACTIVE_FILE" "$DATA_FILE" 2>/dev/null)
+        _DAF="$DATA_ACTIVE_FILE"; [ -f "$_DAF" ] || _DAF=/dev/null     # a missing file would stop awk (BusyBox: fatal), and the number would read 0
+        _DFF="$DATA_FILE"; [ -f "$_DFF" ] || _DFF=/dev/null
+        _DRM=$($BB awk -v m="$CLIENT_MAC" 'FILENAME == ARGV[1] { if ($1 == m) { r = $5; f = 1 } next } !f && $1 == m { r = $2 } END { printf "%.0f", r + 0 }' "$_DAF" "$_DFF" 2>/dev/null)
         _DTT=$($BB awk -v m="$CLIENT_MAC" '$1 == m { printf "%.0f", $3; exit }' "$DATA_FILE" 2>/dev/null)
         N_MSG=$(tpl_render "$TPL_DATA_NEW_SALE" \
             addeddata "$(_fmt_bytes "$DBYTES")" \

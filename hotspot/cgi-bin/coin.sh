@@ -669,7 +669,9 @@ if [ "$ACTION" = "convert" ] && [ "$DATA_ON" = 1 ]; then
                 dailyamt "${_I_D:-0}" monthlyamt "${_I_M:-0}" yearlyamt "${_I_Y:-0}" date "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)")
             ( /lmepisowifi/hotspot/notify.sh "$_CV_MSG" "" new_sale >/dev/null 2>&1 </dev/null & )
         elif [ "$_CV_TO" = data ] && [ -n "${TPL_DATA_NEW_SALE:-}" ]; then
-            _cvr=$($BB awk -v m="$CLIENT_MAC" 'FILENAME == ARGV[1] { if ($1 == m) { r = $5; f = 1 } next } !f && $1 == m { r = $2 } END { printf "%.0f", r + 0 }' "$DATA_ACTIVE_FILE" "$DATA_FILE" 2>/dev/null)
+            _cvA="$DATA_ACTIVE_FILE"; [ -f "$_cvA" ] || _cvA=/dev/null     # a missing file would stop awk (BusyBox: fatal), and the number would read 0
+            _cvF="$DATA_FILE"; [ -f "$_cvF" ] || _cvF=/dev/null
+            _cvr=$($BB awk -v m="$CLIENT_MAC" 'FILENAME == ARGV[1] { if ($1 == m) { r = $5; f = 1 } next } !f && $1 == m { r = $2 } END { printf "%.0f", r + 0 }' "$_cvA" "$_cvF" 2>/dev/null)
             _cvt=$($BB awk -v m="$CLIENT_MAC" '$1 == m { printf "%.0f", $3; exit }' "$DATA_FILE" 2>/dev/null)
             _CV_MSG=$(tpl_render "$TPL_DATA_NEW_SALE" addeddata "$(_fmt_bytes "$_CV_TOTAL")" totaldata "$(_fmt_bytes "${_cvt:-0}")" remainingdata "$(_fmt_bytes "${_cvr:-0}")" \
                 insertcoinamt "$(( BANKED - _CV_LEFT ))" mac "$CLIENT_MAC" nodemcu "Portal (convert)" activeusrcount "$_CV_ACTIVE" \
