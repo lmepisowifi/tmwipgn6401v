@@ -88,6 +88,76 @@ _lg_dur() {
         printf "%s", out
     }'
 }
+# Start data for this MAC: from nothing, or as the switch from running time (spec 2.4). Answers and exits. Called with _lock held and DACT_ROW empty.
+# Everything that can fail is checked BEFORE the running time session is touched, so a refused switch changes nothing; if the start still fails after
+# the time was frozen, the time session is put back (never neither mode).
+_lg_to_data() {
+    local _d _dr=0 _xe _oe _ot _rem _fb _ok=0
+    # DATA_LOCK first, after _lock (order A-34), bounded and BEFORE anything is frozen: a busy lock refuses the switch with nothing changed instead of
+    # leaving the customer without a mode while data_start_mac waits. data_start_mac keeps a lock its caller holds; the exit trap releases it first.
+    if ! { type data_lock >/dev/null 2>&1 && data_lock "${DATA_CGI_POLLS:-50}"; }; then
+        echo '{"ok":false,"error":"try_again"}'; exit 0
+    fi
+    V_DL=1
+    trap '_lg_dl_release; _unlock' EXIT INT TERM
+    if [ -n "$DROW" ]; then set -- $DROW; _dr=${2:-0}; fi
+    case "$_dr" in ''|*[!0-9]*) _dr=0 ;; esac
+    RVD_FORFEITABLE=0
+    type rvd_peek >/dev/null 2>&1 && rvd_peek "$CLIENT_MAC" "$NOW"
+    case "${RVD_FORFEITABLE:-0}" in ''|*[!0-9]*) RVD_FORFEITABLE=0 ;; esac
+    if [ "$_dr" = 0 ] || [ "$(( _dr - RVD_FORFEITABLE ))" -le 0 ]; then
+        echo '{"ok":false,"error":"no_data_balance"}'; exit 0
+    fi
+    if ! type data_start_mac >/dev/null 2>&1; then echo '{"ok":false,"error":"try_again"}'; exit 0; fi
+    data_is_whitelisted "$CLIENT_MAC" && { echo '{"ok":false,"error":"whitelisted"}'; exit 0; }
+    _d=$(_data_ip_to_cid "$CLIENT_MAC" 2>/dev/null)
+    [ -n "$_d" ] || { echo '{"ok":false,"error":"no_class"}'; exit 0; }
+
+    if [ "$_RT" = 1 ]; then
+        # time -> data. Freeze the time: the paused users.txt row, the SESSION_FILE row dropped, the bucket frozen. The rules stay (data_start_mac
+        # inserts only what is missing).
+        _xe=$EXISTING
+        _oe=$($BB echo "$_xe" | $BB awk '{print $2}'); _ot=$($BB echo "$_xe" | $BB awk '{print $3}')
+        _rem=$(( _oe - NOW ))
+        [ -n "$_ot" ] || _ot=$_rem
+        if ! { _users_file_stage_excl "$CLIENT_MAC" && printf '%s paused %s %s %s\n' "$CLIENT_MAC" "$_rem" "$_ot" "$(_fmt_secs "$_rem")" >> "${USERS_FILE}.tmp" && _users_file_commit; }; then
+            echo '{"ok":false,"error":"try_again"}'; exit 0
+        fi
+        $BB grep -v "^$CLIENT_MAC " "$SESSION_FILE" > "${SESSION_FILE}.tmp" 2>/dev/null
+        $BB mv "${SESSION_FILE}.tmp" "$SESSION_FILE"
+        type rv_freeze >/dev/null 2>&1 && rv_freeze "$CLIENT_MAC" "$NOW" "$_rem"
+    fi
+
+    if data_start_mac "$CLIENT_MAC"; then _ok=1; fi
+    if [ "$_ok" != 1 ]; then
+        if [ "$_RT" = 1 ]; then
+            # the start failed after the time was frozen: bring the time back exactly as it was (same expiry, the old users.txt row)
+            printf '%s %s %s\n' "$CLIENT_MAC" "$_oe" "$_ot" >> "$SESSION_FILE"
+            $BB chmod 600 "$SESSION_FILE" 2>/dev/null
+            if _users_file_stage_excl "$CLIENT_MAC"; then
+                printf '%s active %s %s %s\n' "$CLIENT_MAC" "$(( _oe - NOW ))" "$_ot" "$(_fmt_secs "$(( _oe - NOW ))")" >> "${USERS_FILE}.tmp"
+                _users_file_commit
+            fi
+            type rv_apply_resume >/dev/null 2>&1 && rv_apply_resume "$CLIENT_MAC" "$NOW"
+        fi
+        case "${DATA_GRANT_REASON:-}" in
+            whitelisted|no_class) echo "{\"ok\":false,\"error\":\"${DATA_GRANT_REASON}\"}" ;;
+            no_balance) echo '{"ok":false,"error":"no_data_balance"}' ;;
+            *) echo '{"ok":false,"error":"try_again"}' ;;
+        esac
+        exit 0
+    fi
+    _lg_data_prep
+    _lg_numbers
+    echo "{\"ok\":true,\"stacked\":false,\"remaining\":${N_TREM},\"total\":${N_TTOT},\"duration\":0,\"mac\":\"$CLIENT_MAC\",\"mode\":\"data\",\"data_remaining\":${N_DREM},\"data_total\":${N_DTOT}}"
+    if command -v tpl_render >/dev/null 2>&1 && [ -n "${TPL_DATA_SESSION_RESUMED:-}" ]; then
+        _fa=$($BB grep -c '.' "$SESSION_FILE" 2>/dev/null); _fb=$($BB grep -c '.' "$DATA_ACTIVE_FILE" 2>/dev/null)
+        N_MSG=$(tpl_render "$TPL_DATA_SESSION_RESUMED" remainingdata "$(_fmt_bytes "$N_DREM")" totaldata "$(_fmt_bytes "$N_DTOT")" \
+            mac "$CLIENT_MAC" activeusrcount "$(( ${_fa:-0} + ${_fb:-0} ))")
+        ( /lmepisowifi/hotspot/notify.sh "$N_MSG" "" session_resumed "$CLIENT_MAC" >/dev/null 2>&1 </dev/null & )
+    fi
+    exit 0
+}
 # Reply numbers of this MAC after a data redemption: data remaining and total (bytes), time remaining and total (seconds).
 _lg_numbers() {
     local _dact="$DATA_ACTIVE_FILE" _dfile="$DATA_FILE" _o _xe _xt _pr _pt
@@ -313,11 +383,80 @@ EXISTING=$($BB grep "^$CLIENT_MAC " "$SESSION_FILE" 2>/dev/null | $BB head -1)
 PAUSED=$($BB grep "^$CLIENT_MAC paused " "$USERS_FILE" 2>/dev/null | $BB head -1)
 _lg_data_prep
 
+# New optional field mode=time|data (spec 2.4). Read only when the data side matters, in the shell (no fork); a time-only box ignores it, as before.
+MODE_REQ=""
+if [ "$DATA_ANY" = 1 ]; then
+    _MP="&${POST_DATA}&"
+    case "$_MP" in *"&mode="*) MODE_REQ=${_MP#*&mode=}; MODE_REQ=${MODE_REQ%%&*} ;; esac
+    case "$MODE_REQ" in
+        ''|time|data) ;;
+        *) echo '{"ok":false,"error":"bad_mode"}'; exit 0 ;;
+    esac
+fi
+
 DURATION=0
 TOTAL=0
 
 # Handle Resumes First
+_SW_DATA=0
 if [ -n "$RESUME" ] && [ "$RESUME" = "1" ]; then
+    # ---- Data side (spec 2.4 matrix, 8.4 rules 3 and 4). R = the running mode, M = the requested one. Nothing here runs without DATA_ANY. ----
+    if [ "$DATA_ANY" = 1 ]; then
+        _RT=0; _RD=0
+        if [ -n "$EXISTING" ]; then
+            _RX=$($BB echo "$EXISTING" | $BB awk '{print $2}')
+            [ "${_RX:-0}" -gt "$NOW" ] 2>/dev/null && _RT=1
+        fi
+        [ -n "$DACT_ROW" ] && _RD=1
+        _LG_MODE=$MODE_REQ
+        if [ -z "$_LG_MODE" ]; then
+            if [ "$_RD" = 1 ]; then _LG_MODE=data
+            elif [ "$_RT" = 1 ]; then _LG_MODE=time
+            else
+                # nothing runs: LASTMODE if usable, else the other mode if usable (part 1, 1.2 rule 6; the same rule as status.sh)
+                _LM=time; _DR=0
+                if [ -n "$DROW" ]; then set -- $DROW; _DR=${2:-0}; _LM=${4:-time}; fi
+                case "$_DR" in ''|*[!0-9]*) _DR=0 ;; esac
+                _TR=0; [ -n "$PAUSED" ] && _TR=$($BB echo "$PAUSED" | $BB awk '{print $3+0}')
+                _DU=0; [ "$_DR" != 0 ] && _DU=1
+                _TU=0; [ "${_TR:-0}" -gt 0 ] && _TU=1
+                if [ "$_LM" = data ] && [ "$_DU" = 1 ]; then _LG_MODE=data
+                elif [ "$_LM" = time ] && [ "$_TU" = 1 ]; then _LG_MODE=time
+                elif [ "$_TU" = 1 ]; then _LG_MODE=time
+                elif [ "$_DU" = 1 ]; then _LG_MODE=data
+                else _LG_MODE=time; fi
+            fi
+        fi
+
+        if [ "$_LG_MODE" = data ]; then
+            # data -> data: an acknowledgement. none -> data and time -> data start data (the latter freezes the time first).
+            if [ "$_RD" = 1 ]; then
+                echo "{\"ok\":true,\"mac\":\"$CLIENT_MAC\",\"already\":true,\"mode\":\"data\"}"
+                exit 0
+            fi
+            _lg_to_data
+        elif [ "$_RD" = 1 ]; then
+            # data -> time: the time balance must be usable BEFORE anything changes (net of a chunk that would forfeit now)
+            _TR=0; [ -n "$PAUSED" ] && _TR=$($BB echo "$PAUSED" | $BB awk '{print $3+0}')
+            RV_FORFEITABLE=0
+            type rv_peek_forfeit >/dev/null 2>&1 && rv_peek_forfeit "$CLIENT_MAC" "$NOW"
+            _TR=$(( _TR - ${RV_FORFEITABLE:-0} ))
+            if [ "$_TR" -le 0 ]; then
+                echo '{"ok":false,"error":"no_paused_session"}'
+                exit 0
+            fi
+            # snapshot first (A-28), the row back to DATA_FILE, the bucket frozen, rules and active row removed: data_pause_mac does all of it
+            DATA_LOCK_POLLS=50
+            if ! { type data_pause_mac >/dev/null 2>&1 && data_pause_mac "$CLIENT_MAC"; }; then
+                echo '{"ok":false,"error":"try_again"}'
+                exit 0
+            fi
+            _SW_DATA=1
+        fi
+        # every time outcome of a resume on a data box names its mode
+        _LSFX=',"mode":"time"'
+    fi
+
     if [ -n "$PAUSED" ]; then
         DURATION=$($BB echo "$PAUSED" | $BB awk '{print $3}')
         TOTAL=$($BB echo "$PAUSED" | $BB awk '{print $4}')
@@ -351,7 +490,7 @@ if [ -n "$RESUME" ] && [ "$RESUME" = "1" ]; then
         ALREADY_REMAINING=$(( OLD_EXPIRY - NOW ))
         if [ "$ALREADY_REMAINING" -gt 0 ]; then
             [ -z "$OLD_TOTAL" ] && OLD_TOTAL=$ALREADY_REMAINING
-            echo "{\"ok\":true,\"stacked\":false,\"remaining\":$ALREADY_REMAINING,\"total\":$OLD_TOTAL,\"duration\":0,\"mac\":\"$CLIENT_MAC\"}"
+            echo "{\"ok\":true,\"stacked\":false,\"remaining\":$ALREADY_REMAINING,\"total\":$OLD_TOTAL,\"duration\":0,\"mac\":\"$CLIENT_MAC\"${_LSFX}}"
             exit 0
         fi
     fi
@@ -365,6 +504,8 @@ if [ -n "$RESUME" ] && [ "$RESUME" = "1" ]; then
         if [ -n "$PAUSED" ] && _users_file_stage_excl "$CLIENT_MAC"; then
             _users_file_commit
         fi
+        # a switch from data already paused the data session: it must not be left in neither mode
+        [ "$_SW_DATA" = 1 ] && type data_start_mac >/dev/null 2>&1 && data_start_mac "$CLIENT_MAC" >/dev/null 2>&1
         echo '{"ok":false,"error":"no_paused_session"}'
         exit 0
     fi
@@ -750,8 +891,14 @@ if [ -n "$VOUCHER" ] && [ "${V_VMIN:-0}" -gt 0 ] && command -v rv_grant >/dev/nu
 fi
 
 if [ "$NEED_FW_RULES" = "true" ]; then
-    iptables -t nat -I HOTSPOT 1 -m mac --mac-source "$CLIENT_MAC" -j RETURN 2>/dev/null
-    iptables -t filter -I HOTSPOT_FWD 1 -m mac --mac-source "$CLIENT_MAC" -j ACCEPT 2>/dev/null
+    if [ "$DATA_ANY" = 1 ]; then
+        # iptables -I does not de-duplicate and a pause removes one copy (A-27): check first
+        iptables -t nat -C HOTSPOT -m mac --mac-source "$CLIENT_MAC" -j RETURN 2>/dev/null || iptables -t nat -I HOTSPOT 1 -m mac --mac-source "$CLIENT_MAC" -j RETURN 2>/dev/null
+        iptables -t filter -C HOTSPOT_FWD -m mac --mac-source "$CLIENT_MAC" -j ACCEPT 2>/dev/null || iptables -t filter -I HOTSPOT_FWD 1 -m mac --mac-source "$CLIENT_MAC" -j ACCEPT 2>/dev/null
+    else
+        iptables -t nat -I HOTSPOT 1 -m mac --mac-source "$CLIENT_MAC" -j RETURN 2>/dev/null
+        iptables -t filter -I HOTSPOT_FWD 1 -m mac --mac-source "$CLIENT_MAC" -j ACCEPT 2>/dev/null
+    fi
 fi
 
 REMAINING=$(( NEW_EXPIRY - NOW ))
