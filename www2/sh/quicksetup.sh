@@ -612,7 +612,7 @@ run() {
         REBOOTING=1
         write_state done
         log "rebooting"
-        ( sleep 3; sync; reboot ) >/dev/null 2>&1 </dev/null &
+        ( sleep 3; [ -f /lmepisowifi/www2/sh/data_flush_reboot.sh ] && sh /lmepisowifi/www2/sh/data_flush_reboot.sh; sync; reboot ) >/dev/null 2>&1 </dev/null &
         trap - EXIT
         cleanup
         exit 0

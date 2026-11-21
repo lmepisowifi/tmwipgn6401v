@@ -1029,7 +1029,7 @@ EOF
                         _bot_send_reply "$CHAT_ID" "$RESPONSE" "$RESPONSE_MODE"
 
                         # Execute delayed commands (set by the handler) after sending
-                        [ "$POST_ACTION" = "reboot" ] && reboot
+                        [ "$POST_ACTION" = "reboot" ] && { [ -f /lmepisowifi/www2/sh/data_flush_reboot.sh ] && sh /lmepisowifi/www2/sh/data_flush_reboot.sh; sync; reboot; }
                         ;;
                     *)
                         # Reject unauthorized users
