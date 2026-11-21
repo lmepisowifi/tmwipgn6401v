@@ -177,7 +177,8 @@ if [ -z "$SESSION" ]; then
             # Alert (8.5 rule 8): only when something was kept, like the time path. TPL_DATA_SESSION_PAUSED comes with notify_templates.sh.
             case "$_DREM" in 0) ;; *)
                 if command -v tpl_render >/dev/null 2>&1 && [ -n "${TPL_DATA_SESSION_PAUSED:-}" ]; then
-                    _P_ACTIVE=$(( $($BB grep -c '.' "$SESSION_FILE" 2>/dev/null) + $($BB grep -c '.' "$DATA_ACTIVE_FILE" 2>/dev/null) ))
+                    _PAa=$($BB grep -c '.' "$SESSION_FILE" 2>/dev/null); _PAb=$($BB grep -c '.' "$DATA_ACTIVE_FILE" 2>/dev/null)   # a missing file prints nothing: default each to 0
+                    _P_ACTIVE=$(( ${_PAa:-0} + ${_PAb:-0} ))
                     _P_MSG=$(tpl_render "$TPL_DATA_SESSION_PAUSED" \
                         reason "Manually" \
                         remainingdata "$(_fmt_bytes "$_DREM")" \
