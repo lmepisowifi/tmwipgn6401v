@@ -79,6 +79,7 @@ www2/cgi-bin/hotspot.cgi
 www2/hotspot.html
 www2/hotspot-ifaces.html
 www2/hotspot-dhcp.html
+www2/hotspot-leases.html
 www2/hotspot-income.html
 www2/hotspot-portal.html
 www2/hotspot-rates.html
