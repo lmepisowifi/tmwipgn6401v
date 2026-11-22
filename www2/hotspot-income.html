@@ -641,6 +641,23 @@ var TPL_EVENTS = [
       sample:{ remainingtime:'45m', totaltime:'2h 0m', mac:'AA:BB:CC:DD:EE:FF', activeusrcount:'3' } },
     { key:'voucher_redeemed', label:'Voucher Redeemed',
       sample:{ voucher:'ABC123', addedtime:'1h 0m', totaltime:'1h 0m', remainingtime:'1h 0m', mac:'AA:BB:CC:DD:EE:FF' } },
+    // Data-rate wording (spec 8.7 row 10). Each sample lists the placeholders the sending code really passes (coin_result.sh, login.sh,
+    // logout.sh, lmehspt.sh, notify.sh), so the chips and the preview match what a customer-facing message can contain. Sizes are written
+    // the way _fmt_bytes prints them. These five are sent under the existing alert keys (new_sale, session_expired, ...), so they are
+    // NOT in EVT_LIST: there is nothing new to mute.
+    { key:'data_new_sale', label:'Data: New Sale (coin → data granted)',
+      sample:{ addeddata:'500 MB', totaldata:'1 GB', remainingdata:'750 MB', insertcoinamt:'5', mac:'AA:BB:CC:DD:EE:FF',
+                nodemcu:'NodeMCU 1', activeusrcount:'3', dailyamt:'150', monthlyamt:'4200', yearlyamt:'38500',
+                date:'2026-06-30 14:23:11' } },
+    { key:'data_session_expired', label:'Data: Session Expired (ran out of data)',
+      sample:{ mac:'AA:BB:CC:DD:EE:FF', activeusrcount:'2', totaldata:'1 GB' } },
+    { key:'data_session_paused', label:'Data: Session Paused (auto-inactivity or manual)',
+      sample:{ reason:'Automatically', remainingdata:'750 MB', totaldata:'1 GB',
+               mac:'AA:BB:CC:DD:EE:FF', activeusrcount:'2' } },
+    { key:'data_session_resumed', label:'Data: Session Resumed (paused → resumed)',
+      sample:{ remainingdata:'750 MB', totaldata:'1 GB', mac:'AA:BB:CC:DD:EE:FF', activeusrcount:'3' } },
+    { key:'data_voucher_redeemed', label:'Data: Voucher Redeemed',
+      sample:{ voucher:'ABC123', addeddata:'500 MB', totaldata:'1 GB', remainingdata:'500 MB', mac:'AA:BB:CC:DD:EE:FF' } },
     { key:'daily_report', label:'Daily Income Report',
       sample:{ label:'2026-06-29', amount:'1250' } },
     { key:'monthly_report', label:'Monthly Income Report',
