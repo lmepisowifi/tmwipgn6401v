@@ -605,6 +605,35 @@ if [ "${MINUTES:-0}" -gt 0 ]; then
     rv_grant "$CLIENT_MAC" "$(( ${EXP_MINUTES:-0} * 60 ))" "$(( ${VALID_MINUTES:-0} * 60 ))" "$NOW" $_RV_MODE
 fi
 
+# LASTMODE=time (spec 1.2 rule 6, 6.4.4 path A step 5, S6-8): a TIME session starts while this MAC holds a DATA_FILE row, so the customer now runs time and
+# a later Resume must pick time first. Field 4 of that one row only; REMAIN and TOTAL are written back as read. Best effort: a short DATA_LOCK wait (1 s), the
+# guarded stage and commit of datalib.sh, and any failure is logged and NEVER blocks the grant. No row, no file, no library: it returns at once, no fork.
+_cr_lastmode_time() {
+    [ -s "$DATA_FILE" ] || return 0
+    $BB grep -q "^$CLIENT_MAC " "$DATA_FILE" 2>/dev/null || return 0
+    type data_lock >/dev/null 2>&1 && type _data_file_stage_excl >/dev/null 2>&1 && type _data_file_commit >/dev/null 2>&1 || return 0
+    local _lr
+    if ! data_lock 10; then
+        logger -t lastmode "DATA_LOCK busy: LASTMODE of $CLIENT_MAC left as it was" 2>/dev/null
+        return 0
+    fi
+    _lr=$($BB grep "^$CLIENT_MAC " "$DATA_FILE" 2>/dev/null | $BB head -1)
+    set -- $_lr
+    if [ -n "$1" ] && [ "${4:-}" != time ]; then
+        if _data_file_stage_excl "$CLIENT_MAC"; then
+            printf '%s %s %s time\n' "$1" "${2:-0}" "${3:-0}" >> "${DATA_FILE}.tmp"
+            _data_file_commit
+        else
+            logger -t lastmode "DATA_FILE could not be staged: LASTMODE of $CLIENT_MAC left as it was" 2>/dev/null
+        fi
+    fi
+    data_unlock
+    return 0
+}
+# A time purchase that starts or extends a LIVE session while the customer holds a data row (a data rate removed later, or a leftover balance): time is now the
+# mode it runs (spec 1.2 rule 6). A balance-only purchase (the customer runs data) leaves LASTMODE alone.
+[ "${MINUTES:-0}" -gt 0 ] && [ "${BALANCE_ONLY:-0}" != 1 ] && _cr_lastmode_time
+
 # --- Data grant (spec 8.3 rules 4 and 5; A-19). Only when a data rate exists and the greedy reached a tier. ---
 # grant_data (datalib.sh) credits, merges the expiring bucket (rvd_grant) and, for RESUME, starts the session. RESUME unless the customer is
 # running TIME: then the purchase is balance-only and the running mode is never changed under them (A-19, D-8).

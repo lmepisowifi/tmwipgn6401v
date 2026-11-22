@@ -56,6 +56,31 @@ _lg_data_prep() {
     [ -f "$DATA_FILE" ] && DROW=$($BB grep "^$CLIENT_MAC " "$DATA_FILE" 2>/dev/null)
     if [ -n "$DACT_ROW" ] || [ -n "$DROW" ] || _rates_on "$DATA_RATES"; then DATA_ANY=1; fi
 }
+# LASTMODE=time (spec 1.2 rule 6, 6.4.4 path A step 5, S6-8): a TIME session starts while this MAC holds a DATA_FILE row, so the customer now runs time and
+# a later Resume must pick time first. Field 4 of that one row only; REMAIN and TOTAL are written back as read. Best effort: a short DATA_LOCK wait (1 s), the
+# guarded stage and commit of datalib.sh, and any failure is logged and NEVER blocks the grant. No row, no file, no library: it returns at once, no fork.
+_lg_lastmode_time() {
+    [ -s "$DATA_FILE" ] || return 0
+    $BB grep -q "^$CLIENT_MAC " "$DATA_FILE" 2>/dev/null || return 0
+    type data_lock >/dev/null 2>&1 && type _data_file_stage_excl >/dev/null 2>&1 && type _data_file_commit >/dev/null 2>&1 || return 0
+    local _lr
+    if ! data_lock 10; then
+        logger -t lastmode "DATA_LOCK busy: LASTMODE of $CLIENT_MAC left as it was" 2>/dev/null
+        return 0
+    fi
+    _lr=$($BB grep "^$CLIENT_MAC " "$DATA_FILE" 2>/dev/null | $BB head -1)
+    set -- $_lr
+    if [ -n "$1" ] && [ "${4:-}" != time ]; then
+        if _data_file_stage_excl "$CLIENT_MAC"; then
+            printf '%s %s %s time\n' "$1" "${2:-0}" "${3:-0}" >> "${DATA_FILE}.tmp"
+            _data_file_commit
+        else
+            logger -t lastmode "DATA_FILE could not be staged: LASTMODE of $CLIENT_MAC left as it was" 2>/dev/null
+        fi
+    fi
+    data_unlock
+    return 0
+}
 # DATA_LOCK taken for a data voucher BEFORE the burn is released first, then the session lock (reverse order, spec 6.4.3).
 _lg_dl_release() { [ "$V_DL" = 1 ] && { V_DL=0; data_unlock; }; return 0; }
 # A failed write after the burn (spec 6.4.5): put the code back through a guarded stage and commit, shaped like _voucher_file_replace_excl.
@@ -901,6 +926,8 @@ if [ "$NEED_FW_RULES" = "true" ]; then
     fi
 fi
 
+# A time session is running now (a voucher, a resume, a free claim): if the MAC also holds a data balance, time is the mode it last ran.
+[ "$DATA_ANY" = 1 ] && [ -n "$DROW" ] && _lg_lastmode_time
 REMAINING=$(( NEW_EXPIRY - NOW ))
 [ "$DATA_ANY" = 1 ] && [ -n "$VOUCHER" ] && _LSFX=',"type":"time","mode":"time","online":true'
 echo "{\"ok\":true,\"stacked\":$STACKED,\"remaining\":$REMAINING,\"total\":$NEW_TOTAL,\"duration\":$DURATION,\"mac\":\"$CLIENT_MAC\"${_LSFX}}"
