@@ -331,8 +331,8 @@ html body #v-status .d-flex .btn {
   width: 100%;
   max-width: 295px;
 }
-/* the Time / Data dropdown: the stack centres its items, so without this the
-   wrapper shrinks to the select's own width instead of matching the buttons */
+/* the Time / Data dropdown: the buttons here are 295px wide, but a wrapper with
+   no rule fills the whole column (351px at 390px), wider than the buttons */
 html body #mode-wrap-login,
 html body #mode-wrap-status {
   width: 100%;

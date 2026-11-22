@@ -2799,24 +2799,35 @@ function coinAddedText(m, b) {
   return '' + fmtMinutesLong(m) + ' added.';
 }
 
-/* 4.4.4: the page's own preview of what an amount buys, one type at a time:
-   tokens by peso descending (equal pesos keep list order), c = floor(rem / peso). */
+/* 4.4.4: the page's own preview of what an amount buys, one type at a time.
+   Same loop as the server's _greedy (coin.sh, coin_result.sh): every token of the
+   list, an exchange sort on the pesos with a strict ">" (it does not keep list
+   order among equal pesos, spec 5.1.1 rule 3), then c = floor(rem / peso) per token.
+   The server is the contract: do not "improve" the sort here. */
 function greedyTotal(ratesStr, amount, isData) {
-  var toks = [];
-  (ratesStr || '').trim().split(/\s+/).filter(Boolean).forEach(function(tok, i) {
+  var num = function(s) { var n = parseFloat(s); return isNaN(n) ? 0 : n; };
+  var P = [], V = [], n, i, j, t;
+  (ratesStr || '').trim().split(/\s+/).filter(Boolean).forEach(function(tok) {
     var kv = tok.split(':');
-    if (kv.length < 2) return;
-    var peso = parseInt(kv[0], 10);
-    var v = isData ? Math.floor(parseFloat(kv[1]) * 1000000 + 0.5) : parseInt(kv[1], 10);
-    if (!(peso > 0) || !(v > 0)) return;
-    toks.push({ peso: peso, v: v, i: i });
+    P.push(num(kv[0]));
+    V.push(num(kv[1]));
   });
-  toks.sort(function(a, b) { return (b.peso - a.peso) || (a.i - b.i); });
+  n = P.length;
+  for (i = 0; i < n - 1; i++) {
+    for (j = i + 1; j < n; j++) {
+      if (P[j] > P[i]) {
+        t = P[i]; P[i] = P[j]; P[j] = t;
+        t = V[i]; V[i] = V[j]; V[j] = t;
+      }
+    }
+  }
   var rem = amount, total = 0;
-  toks.forEach(function(t) {
-    var c = Math.floor(rem / t.peso);
-    if (c > 0) { total += c * t.v; rem -= c * t.peso; }
-  });
+  for (i = 0; i < n; i++) {
+    var b = isData ? Math.floor(V[i] * 1000000 + 0.5) : V[i];
+    if (!(P[i] > 0) || (isData && !(b > 0))) continue;
+    var c = Math.floor(rem / P[i]);
+    if (c > 0) { total += c * b; rem -= c * P[i]; }
+  }
   return total;
 }
 
