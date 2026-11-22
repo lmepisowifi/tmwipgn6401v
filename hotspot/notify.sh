@@ -670,7 +670,7 @@ cmd_kick() {
     fi
 
     local ACTIVITY_FILE="/tmp/hotspot_activity.txt"
-    local UPTIME PAUSED="false" REM=0 TOT=0 _KD=0 _KREM=0 _KTOT=0
+    local UPTIME PAUSED="false" REM=0 TOT=0 _KD=0 _KREM=0 _KTOT=0 _KSAVE _KHAD=0
     UPTIME=$(bb awk '{print int($1)}' /proc/uptime 2>/dev/null); [ -n "$UPTIME" ] || UPTIME=0
 
     _hs_lock
@@ -701,6 +701,10 @@ cmd_kick() {
     # (datalib.sh, under DATA_LOCK, which waits at most 5 s here): exact snapshot first (A-28), the balance back to DATA_FILE, the expiring bucket frozen,
     # the rules and the active row removed. _KD: 0 no data session, 1 kicked, 2 could not (the session keeps running and keeps its rules).
     if [ "$PAUSED" != "true" ] && [ -s "$DATA_ACTIVE_FILE" ] && bb grep -q "^$MAC " "$DATA_ACTIVE_FILE" 2>/dev/null; then
+        # The bot is one long-lived process: set the bound for this call only and put it back (datalib.sh does the same around its own use), or every
+        # later data_lock without an argument in the bot would stay limited to 5 s instead of waiting for the meter.
+        [ -n "${DATA_LOCK_POLLS+x}" ] && _KHAD=1
+        _KSAVE="$DATA_LOCK_POLLS"
         DATA_LOCK_POLLS=50
         if type data_pause_mac >/dev/null 2>&1 && data_pause_mac "$MAC"; then
             _KD=1
@@ -712,6 +716,8 @@ cmd_kick() {
         else
             _KD=2
         fi
+        # put it back exactly as it was: its old value, or unset again if it had none
+        if [ "$_KHAD" = 1 ]; then DATA_LOCK_POLLS="$_KSAVE"; else unset DATA_LOCK_POLLS; fi
     fi
     _hs_unlock
 
