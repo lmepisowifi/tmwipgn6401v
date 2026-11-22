@@ -152,11 +152,18 @@ _prev_sfx() {
 }
 _res_sfx() {
     RSFX=""; [ "$DATA_ON" = 1 ] || return 0
-    local _ra _rm _rb _rmode
+    local _ra _rm _rb _rmode _pm _pb
     { read -r _ra _rm _rb _rmode < "$1"; } 2>/dev/null
     case "$_rb" in ''|*[!0-9]*) _rb=0 ;; esac
     RSFX=",\"data_bytes\":${_rb}"
-    [ "$_rmode" = choose ] && RSFX="${RSFX},\"choose\":true"
+    if [ "$_rmode" = choose ]; then
+        # Both types are on and nothing was granted: the page offers two buttons, and each shows what `convert` will grant for the banked total (the marker's
+        # AMOUNT, which is also the reply's "amount"). The SAME _greedy as convert, on the same pesos (spec 2.2, D-42 (2)); 0 disables that button.
+        case "$_ra" in ''|*[!0-9]*) _ra=0 ;; esac
+        set -- $(_greedy time "$COIN_RATES" "$_ra"); _pm=${1:-0}
+        set -- $(_greedy data "$DATA_RATES" "$_ra"); _pb=${1:-0}
+        RSFX="${RSFX},\"choose\":true,\"preview_minutes\":${_pm},\"preview_data_bytes\":${_pb}"
+    fi
 }
 # ── Debug Logging ─────────────────────────────────────────────────────────────
 DEBUG_LOG="/tmp/coinsh.log"
