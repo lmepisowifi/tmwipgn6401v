@@ -41,6 +41,14 @@ DEFAULT_TPL_SESSION_EXPIRED='-------Ran Out of Time-------%0ADevice: *mac*'
 DEFAULT_TPL_SESSION_PAUSED='-------Time Paused *reason*-------%0ADevice: *mac*'
 DEFAULT_TPL_SESSION_RESUMED='-------Resumed Time-------%0ADevice: *mac*%0ATime Remaining: *remainingtime*%0AActive Users: *activeusrcount*'
 DEFAULT_TPL_VOUCHER_REDEEMED='-------Redeemed Voucher-------%0ADevice: *mac*%0AVoucher: *voucher*%0ATime Added: *addedtime*%0ATotal Time: *totaltime*%0ARemaining Time: *remainingtime*%0A'
+# Data-based rates (spec DATA_RATES_SPEC.md 8.7 rule 8, A-37): the data twins of the five texts above. Same event keys (new_sale, session_expired,
+# session_paused, session_resumed, voucher_redeemed), only new template names. *addeddata*, *totaldata* and *remainingdata* are human-readable
+# strings ("500 MB", "1.2 GB"), already formatted by the caller.
+DEFAULT_TPL_DATA_NEW_SALE='%0A-------New Data Sale-------%0AMAC: *mac*%0ANodeMCU: *nodemcu*%0AData Added: *addeddata*%0ATotal Data: *totaldata*%0ARemaining Data: *remainingdata*%0ACoin: ₱*insertcoinamt*%0A%0A'
+DEFAULT_TPL_DATA_SESSION_EXPIRED='-------Ran Out of Data-------%0ADevice: *mac*'
+DEFAULT_TPL_DATA_SESSION_PAUSED='-------Data Paused *reason*-------%0ADevice: *mac*%0AData Remaining: *remainingdata*%0AData Total: *totaldata*%0AActive Users: *activeusrcount*'
+DEFAULT_TPL_DATA_SESSION_RESUMED='-------Resumed Data-------%0ADevice: *mac*%0AData Remaining: *remainingdata*%0AActive Users: *activeusrcount*'
+DEFAULT_TPL_DATA_VOUCHER_REDEEMED='-------Redeemed Data Voucher-------%0ADevice: *mac*%0AVoucher: *voucher*%0AData Added: *addeddata*%0ATotal Data: *totaldata*%0ARemaining Data: *remainingdata*%0A'
 DEFAULT_TPL_DAILY_REPORT='-------Daily Income-------%0ADate: *label*%0ATotal: ₱*amount*'
 DEFAULT_TPL_MONTHLY_REPORT='-------Monthly Income------- Report%0AMonth: *label*%0ATotal: ₱*amount*'
 DEFAULT_TPL_YEARLY_REPORT='-------Yearly Income-------%0AYear: *label*%0ATotal: ₱*amount*'
@@ -94,6 +102,11 @@ TPL_SESSION_EXPIRED="${TPL_SESSION_EXPIRED:-$DEFAULT_TPL_SESSION_EXPIRED}"
 TPL_SESSION_PAUSED="${TPL_SESSION_PAUSED:-$DEFAULT_TPL_SESSION_PAUSED}"
 TPL_SESSION_RESUMED="${TPL_SESSION_RESUMED:-$DEFAULT_TPL_SESSION_RESUMED}"
 TPL_VOUCHER_REDEEMED="${TPL_VOUCHER_REDEEMED:-$DEFAULT_TPL_VOUCHER_REDEEMED}"
+TPL_DATA_NEW_SALE="${TPL_DATA_NEW_SALE:-$DEFAULT_TPL_DATA_NEW_SALE}"
+TPL_DATA_SESSION_EXPIRED="${TPL_DATA_SESSION_EXPIRED:-$DEFAULT_TPL_DATA_SESSION_EXPIRED}"
+TPL_DATA_SESSION_PAUSED="${TPL_DATA_SESSION_PAUSED:-$DEFAULT_TPL_DATA_SESSION_PAUSED}"
+TPL_DATA_SESSION_RESUMED="${TPL_DATA_SESSION_RESUMED:-$DEFAULT_TPL_DATA_SESSION_RESUMED}"
+TPL_DATA_VOUCHER_REDEEMED="${TPL_DATA_VOUCHER_REDEEMED:-$DEFAULT_TPL_DATA_VOUCHER_REDEEMED}"
 TPL_DAILY_REPORT="${TPL_DAILY_REPORT:-$DEFAULT_TPL_DAILY_REPORT}"
 TPL_MONTHLY_REPORT="${TPL_MONTHLY_REPORT:-$DEFAULT_TPL_MONTHLY_REPORT}"
 TPL_YEARLY_REPORT="${TPL_YEARLY_REPORT:-$DEFAULT_TPL_YEARLY_REPORT}"
