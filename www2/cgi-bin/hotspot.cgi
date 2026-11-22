@@ -3798,6 +3798,11 @@ if echo "$QS" | $BB grep -q "action=notify_templates_get"; then
 \"session_paused\":\"$(esc_json "$TPL_SESSION_PAUSED")\",\
 \"session_resumed\":\"$(esc_json "$TPL_SESSION_RESUMED")\",\
 \"voucher_redeemed\":\"$(esc_json "$TPL_VOUCHER_REDEEMED")\",\
+\"data_new_sale\":\"$(esc_json "$TPL_DATA_NEW_SALE")\",\
+\"data_session_expired\":\"$(esc_json "$TPL_DATA_SESSION_EXPIRED")\",\
+\"data_session_paused\":\"$(esc_json "$TPL_DATA_SESSION_PAUSED")\",\
+\"data_session_resumed\":\"$(esc_json "$TPL_DATA_SESSION_RESUMED")\",\
+\"data_voucher_redeemed\":\"$(esc_json "$TPL_DATA_VOUCHER_REDEEMED")\",\
 \"daily_report\":\"$(esc_json "$TPL_DAILY_REPORT")\",\
 \"monthly_report\":\"$(esc_json "$TPL_MONTHLY_REPORT")\",\
 \"yearly_report\":\"$(esc_json "$TPL_YEARLY_REPORT")\",\
@@ -3835,6 +3840,11 @@ if echo "$QS" | $BB grep -q "action=notify_templates_set"; then
         echo "TPL_SESSION_PAUSED=\"$(san "$(fget session_paused)")\""
         echo "TPL_SESSION_RESUMED=\"$(san "$(fget session_resumed)")\""
         echo "TPL_VOUCHER_REDEEMED=\"$(san "$(fget voucher_redeemed)")\""
+        echo "TPL_DATA_NEW_SALE=\"$(san "$(fget data_new_sale)")\""
+        echo "TPL_DATA_SESSION_EXPIRED=\"$(san "$(fget data_session_expired)")\""
+        echo "TPL_DATA_SESSION_PAUSED=\"$(san "$(fget data_session_paused)")\""
+        echo "TPL_DATA_SESSION_RESUMED=\"$(san "$(fget data_session_resumed)")\""
+        echo "TPL_DATA_VOUCHER_REDEEMED=\"$(san "$(fget data_voucher_redeemed)")\""
         echo "TPL_DAILY_REPORT=\"$(san "$(fget daily_report)")\""
         echo "TPL_MONTHLY_REPORT=\"$(san "$(fget monthly_report)")\""
         echo "TPL_YEARLY_REPORT=\"$(san "$(fget yearly_report)")\""
