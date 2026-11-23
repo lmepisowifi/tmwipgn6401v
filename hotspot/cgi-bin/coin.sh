@@ -549,6 +549,8 @@ _bank_set() {
     $BB mv "${COIN_BANK_FILE}.tmp" "$COIN_BANK_FILE" || return 1
     $BB chmod 600 "$COIN_BANK_FILE" 2>/dev/null
     $BB sync
+    # the rewrite succeeded (the mv above): a sync that returns non-zero is not a failed write, and a caller treats a non-zero status as "the bank was not changed"
+    return 0
 }
 
 # Grants _CV_TOTAL minutes. $1 = EXTEND (the MAC runs time: add to the live session) | BALANCE_ONLY (add to the PAUSED row, or create one; no
@@ -597,6 +599,9 @@ _cv_grant_time() {
     fi
     [ -f "$AUTO_PAUSED_FILE" ] && { $BB grep -vx "$CLIENT_MAC" "$AUTO_PAUSED_FILE" > /tmp/coin_ap.tmp 2>/dev/null; $BB mv /tmp/coin_ap.tmp "$AUTO_PAUSED_FILE"; }
     type rv_grant >/dev/null 2>&1 && rv_grant "$CLIENT_MAC" "$(( _CV_EXP * 60 ))" "$(( _CV_VAL * 60 ))" "$_CV_NOW"
+    # EXTEND and RESUME have written the session by now: the grant happened whatever the line above returned (a missing ratevalidity.sh makes `type rv_grant`
+    # fail), and the caller treats a non-zero status as "nothing granted, give the coins back". BALANCE_ONLY returns its own status above.
+    return 0
 }
 
 # Only exists when a data rate does (A-17): a time-only install answers action=convert exactly as before ("Unknown action").
