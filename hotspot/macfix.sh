@@ -111,7 +111,36 @@ MACFIX_COOKIE_MAXAGE=2678400   # ~31 days — was 1 year, but MACFIX_MAP_MAX_AGE
 # traffic instead of the device's whole operational history.
 MACFIX_MAP_MAX_AGE=${MACFIX_MAP_MAX_AGE:-2592000}
 
+# D-44 (spec 0.2). status.sh calls mf_reconcile on every request, and a data page polls it every 5 s, but every call used to rewrite
+# MACFIX_MAP_FILE on the persistent volume (grep -v, append, prune, two mv, chmod). Now a call whose row ALREADY holds this MAC and is
+# younger than MACFIX_MAP_REFRESH seconds (default 3600) writes nothing; anything else writes exactly as before. A row is pruned only after
+# MACFIX_MAP_MAX_AGE (30 days), so an hour of staleness loses nothing. 0 writes on every call (the old behaviour). A value that is not a
+# number counts as the default. Only a client that sends its cookie back can skip: a call without a valid cookie mints a new fingerprint
+# and so always writes.
+MACFIX_MAP_REFRESH=${MACFIX_MAP_REFRESH:-3600}
+
 _mf_now() { $BB awk '{print int($1)}' /proc/uptime 2>/dev/null || date +%s; }
+
+# D-44. $1 = the timestamp stored in the fingerprint's row. Returns 0 when the row is recent enough to leave the file alone: 0 <= now - $1 <
+# MACFIX_MAP_REFRESH. Anything doubtful returns 1 (write): a stored value that is not a plain number (or has a leading zero, which $(( )) would read
+# as octal), one in the future (the clock was unset after a boot, or a real clock came earlier), or one too old. Same clock as the write below.
+_mf_map_fresh() {
+    local _t="$1" _r="${MACFIX_MAP_REFRESH:-3600}" _n _d
+    case "$_t" in ''|*[!0-9]*|0?*) return 1 ;; esac
+    [ "${#_t}" -le 10 ] || return 1
+    case "$_r" in ''|*[!0-9]*|0?*) _r=3600 ;; esac
+    [ "${#_r}" -le 9 ] || _r=3600
+    _n=$(date +%s 2>/dev/null || _mf_now)
+    case "$_n" in ''|*[!0-9]*|0?*) return 1 ;; esac
+    [ "${#_n}" -le 10 ] || return 1
+    _d=$(( _n - _t ))
+    [ "$_d" -ge 0 ] && [ "$_d" -lt "$_r" ]
+}
+
+# The Set-Cookie header, built on every call (also when the map file is left alone).
+_mf_set_cookie() {
+    MF_COOKIE_HEADER="Set-Cookie: ${MACFIX_COOKIE_NAME}=${MF_FP_ID}.$(_mf_sign "$MF_FP_ID"); Path=/; Max-Age=${MACFIX_COOKIE_MAXAGE}; HttpOnly; SameSite=Lax"
+}
 
 # Loads the private signing key, generating it once on first use. Lives on
 # the non-volatile data partition (same as users.txt/income.env) so it
@@ -492,7 +521,9 @@ mf_reconcile() {
 
     # Unlocked read: Read PREV_MAC and perform the liveness probe before
     # taking _lock so the ARP timeout (~1s) doesn't stall other clients.
-    PREV_MAC=$($BB grep "^${MF_FP_ID} " "$MACFIX_MAP_FILE" 2>/dev/null | $BB tail -1 | $BB awk '{print $2}')
+    # The same read keeps the row's timestamp (D-44): one awk, still one pass.
+    _mf_row=$($BB grep "^${MF_FP_ID} " "$MACFIX_MAP_FILE" 2>/dev/null | $BB tail -1 | $BB awk '{print $2, $3}')
+    PREV_MAC=${_mf_row%% *}; _mf_prev_ts=${_mf_row#* }
 
     if [ -n "$PREV_MAC" ] && [ "$PREV_MAC" != "$CLIENT_MAC" ]; then
         _mf_last_refusal=$($BB grep " verdict=refused fp=${MF_FP_ID} " "$MACFIX_LOG_FILE" 2>/dev/null \
@@ -554,6 +585,16 @@ mf_reconcile() {
         fi
     fi
 
+    # D-44: the row already holds THIS MAC and is recent: there is nothing to migrate and nothing to write, so leave the file alone. Checked here,
+    # BEFORE _lock, on purpose: the check is read-only (the same unlocked read as PREV_MAC above, and the writers replace the file with one atomic
+    # mv, so it sees the old or the new file, never a torn one), and _lock is the session lock every CGI shares, so taking it only to find there is
+    # nothing to do would make every 5-second poll queue behind a login or a coin sale. If a migration by another request lands between this read and
+    # now, the worst case is that this call does not write the old MAC back over it. The cookie is still built.
+    if [ -n "$PREV_MAC" ] && [ "$PREV_MAC" = "$CLIENT_MAC" ] && _mf_map_fresh "$_mf_prev_ts"; then
+        _mf_set_cookie
+        return 0
+    fi
+
     # Lock is only acquired when mutating files and iptables
     _lock
 
@@ -588,5 +629,5 @@ mf_reconcile() {
     $BB chmod 600 "$MACFIX_MAP_FILE" 2>/dev/null
     _unlock
 
-    MF_COOKIE_HEADER="Set-Cookie: ${MACFIX_COOKIE_NAME}=${MF_FP_ID}.$(_mf_sign "$MF_FP_ID"); Path=/; Max-Age=${MACFIX_COOKIE_MAXAGE}; HttpOnly; SameSite=Lax"
+    _mf_set_cookie
 }
