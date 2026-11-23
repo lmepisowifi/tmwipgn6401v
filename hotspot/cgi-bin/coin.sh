@@ -584,6 +584,9 @@ _cv_grant_time() {
             printf '%s paused %s %s %s\n' "$CLIENT_MAC" "$_CV_NREM" "$_nt" "$(_fmt_secs "$_CV_NREM")" >> "${USERS_FILE}.tmp"
             _users_file_commit
         fi
+        # Nothing else changes in this mode (no session row, no rules), so a paused row that is not there now means NOTHING was granted: the caller gives
+        # the coins back. (_users_file_commit does not report a failed mv, so the row itself is checked.)
+        $BB grep -q "^$CLIENT_MAC paused $_CV_NREM " "$USERS_FILE" 2>/dev/null || return 1
         type rv_grant >/dev/null 2>&1 && rv_grant "$CLIENT_MAC" "$(( _CV_EXP * 60 ))" "$(( _CV_VAL * 60 ))" "$_CV_NOW" frozen
         return 0 ;;
     esac
@@ -628,9 +631,17 @@ if [ "$ACTION" = "convert" ] && [ "$DATA_ON" = 1 ]; then
     if [ "$_CV_TO" = time ] && [ "$_CV_RT" = 1 ]; then _CV_GRANT=EXTEND
     elif [ "$_CV_RT$_CV_RD$_CV_BT$_CV_BD" != 0000 ]; then _CV_GRANT=BALANCE_ONLY; fi
 
+    # SPEND FIRST (A's review, item 1): a bank row that cannot be rewritten is then a clean failure BEFORE anything is granted, instead of granting and leaving
+    # the coins in the bank to be converted a second time. coin_result.sh takes the same order. A grant that credits nothing puts the bank back (below).
+    _cv_restore_bank() { _bank_set "$CLIENT_MAC" "$BANKED" || _log "[convert] WARNING: bank restore failed for $CLIENT_MAC (should be $BANKED)"; }
+    _bank_set "$CLIENT_MAC" "$_CV_LEFT" || _err "try_again"
+
     _CV_REASON=""; _CV_RESUMED=false; _CV_NREM=0
     if [ "$_CV_TO" = time ]; then
-        _cv_grant_time "$_CV_GRANT"
+        if ! _cv_grant_time "$_CV_GRANT"; then
+            _cv_restore_bank
+            _err "try_again"
+        fi
         [ "$_CV_GRANT" = RESUME ] && _CV_RESUMED=true
     else
         # DATA_LOCK held around grant_data with a bounded wait (datalib's contract: the rvd_* calls inside then do not wait for it)
@@ -648,13 +659,12 @@ if [ "$ACTION" = "convert" ] && [ "$DATA_ON" = 1 ]; then
         else
             case "${DATA_GRANT_REASON:-}" in
                 no_class|whitelisted|rules) _CV_REASON="$DATA_GRANT_REASON" ;;    # credited and paused (spec 2.2 step 5)
-                lock) _err "busy" ;;
-                *)    _err "try_again" ;;                                         # nothing credited, the bank is untouched
+                lock) _cv_restore_bank; _err "busy" ;;
+                *)    _cv_restore_bank; _err "try_again" ;;                       # nothing credited: the coins go back
             esac
         fi
     fi
-    # The leftover pesos back to the bank, after the grant: a grant that credited nothing leaves the bank as it was.
-    _bank_set "$CLIENT_MAC" "$_CV_LEFT" || _log "[convert] WARNING: bank write failed for $CLIENT_MAC after a grant (left $_CV_LEFT)"
+    # (the leftover pesos were written to the bank before the grant, above)
 
     _CV_MODE=none; [ "$_CV_RD" = 1 ] && _CV_MODE=data; [ "$_CV_RT" = 1 ] && _CV_MODE=time
     [ "$_CV_RESUMED" = true ] && _CV_MODE=$_CV_TO
