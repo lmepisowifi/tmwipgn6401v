@@ -631,10 +631,26 @@
     .input-group .form-control:focus { z-index: 3 !important; }
     .input-group .btn { width: auto !important; border-radius: 0 8px 8px 0 !important; margin: 0 !important; }
 
-    /* Mode dropdown (part 4, 4.3). The select is a stock .form-control, so every
-       theme already styles it; these are hooks only. */
-    .mode-wrap { width: 100%; }
-    .mode-select { text-transform: none; letter-spacing: 0; }
+    /* Mode dropdown (part 4, 4.3). It is merged into the right end of Pause /
+       Resume (.split-btn) and is shown only while the customer holds both a time
+       and a data balance; otherwise the button stands alone and its label says
+       "Pause Time" / "Resume Data". .has-mode is set by renderModeSelects(). */
+    .split-btn { display: flex; width: 100%; }
+    .split-btn .btn { flex: 1 1 auto; min-width: 0; width: auto; }
+    .split-btn.has-mode .btn { border-top-right-radius: 0 !important; border-bottom-right-radius: 0 !important; border-right-width: 0 !important; }
+    .mode-wrap { position: relative; flex: 0 0 auto; align-items: stretch; background: var(--btn-danger-bg); border: 1px solid var(--btn-danger-border); border-left-color: var(--btn-danger-border); color: var(--btn-danger-color); border-radius: 0 8px 8px 0; }
+    .mode-wrap:hover { background: var(--btn-danger-hover-bg); color: var(--btn-danger-hover-color); }
+    /* the caret: a CSS triangle in the label colour, never intercepts the tap */
+    .mode-wrap::after { content: ""; position: absolute; right: .75em; top: 50%; margin-top: -.15em; border: .32em solid transparent; border-top-color: currentColor; border-bottom-width: 0; pointer-events: none; }
+    .mode-select { -webkit-appearance: none; -moz-appearance: none; appearance: none; flex: 1 1 auto; align-self: stretch; width: auto; height: auto !important; min-width: 0; margin: 0; background: transparent !important; border: 0 !important; border-radius: 0 !important; color: inherit !important; font-weight: 700 !important; text-transform: none; letter-spacing: 0; padding: 0 1.9em 0 .9em !important; cursor: pointer; text-overflow: clip; }
+    .mode-select:focus { box-shadow: none !important; }
+    .mode-wrap:focus-within { box-shadow: var(--focus-shadow); }
+    .mode-select option { background: var(--bg-surface); color: var(--text-primary); }
+    /* The dropdown is 16px on phones (iOS zooms into a smaller one), so beside it
+       the stock theme's button label is 16px too; the other themes size both. */
+    @media (max-width: 768px), (pointer: coarse) {
+      html[data-lme-theme="default"] .split-btn.has-mode .btn { font-size: 16px !important; }
+    }
     .mode-select option:disabled { color: var(--text-secondary); }
 
     /* Choose view of the coin window (4.4.3) and the tappable Available Coins row (4.4.4) */
@@ -1063,13 +1079,15 @@
         <div class="d-flex flex-column gap-2">
           <button class="btn btn-free" id="btn-free-login" onclick="doFreeWifi()" style="display:none;">Free WiFi</button>
           <button class="btn btn-coin" id="btn-coin-login" onclick="startCoinFlow(false)" style="display:none;">Insert Coin</button>
-          <div class="mode-wrap" id="mode-wrap-login" style="display:none;">
-            <select class="form-control mode-select" id="mode-select-login" aria-label="Mode" onchange="onModeChange('login')">
-              <option value="time">Time</option>
-              <option value="data">Data</option>
-            </select>
+          <div class="split-btn" id="split-login" style="display:none;">
+            <button class="btn btn-primary" id="btn-resume" onclick="doResume()" style="display:none;">Resume Time</button>
+            <div class="mode-wrap" id="mode-wrap-login" style="display:none;">
+              <select class="form-control mode-select" id="mode-select-login" aria-label="Mode" onchange="onModeChange('login')">
+                <option value="time">Time</option>
+                <option value="data">Data</option>
+              </select>
+            </div>
           </div>
-          <button class="btn btn-primary" id="btn-resume" onclick="doResume()" style="display:none;">Resume Time</button>
           <button class="btn btn-rates" id="btn-rates-login" onclick="openRatesModal()" style="display:none;">WiFi Rates</button>
         </div>
 
@@ -1134,13 +1152,15 @@
 
         <div class="d-flex flex-column gap-2">
           <button class="btn btn-coin" id="btn-coin-status" onclick="startCoinFlow(true)" style="display:none;">Insert Coin</button>
-          <div class="mode-wrap" id="mode-wrap-status" style="display:none;">
-            <select class="form-control mode-select" id="mode-select-status" aria-label="Mode" onchange="onModeChange('status')">
-              <option value="time">Time</option>
-              <option value="data">Data</option>
-            </select>
+          <div class="split-btn" id="split-status">
+            <button class="btn btn-danger" id="btn-pause" onclick="doLogout()">Pause Time</button>
+            <div class="mode-wrap" id="mode-wrap-status" style="display:none;">
+              <select class="form-control mode-select" id="mode-select-status" aria-label="Mode" onchange="onModeChange('status')">
+                <option value="time">Time</option>
+                <option value="data">Data</option>
+              </select>
+            </div>
           </div>
-          <button class="btn btn-danger" id="btn-pause" onclick="doLogout()">Pause Time</button>
           <button class="btn btn-rates" id="btn-rates-status" onclick="openRatesModal()" style="display:none;">WiFi Rates</button>
         </div>
 
@@ -1702,6 +1722,10 @@ function portalFlags(d) {
   f.dataUsable   = d.data_remaining > 0;
   f.running      = d.logged_in ? (d.mode === 'data' ? 'data' : 'time') : 'none';
   f.selectorShown = f.bothEnabled || (f.timeUsable && f.dataUsable);
+  // The Time / Data dropdown inside Pause / Resume: only while the customer holds
+  // both balances. The running mode counts as held, so the dropdown does not
+  // blink out for the poll in which the running balance reads 0 (rule 7).
+  f.dropdownShown = (f.timeUsable || f.running === 'time') && (f.dataUsable || f.running === 'data');
   return f;
 }
 
@@ -1809,10 +1833,19 @@ function retryStatusSoon() {
    rebuilt or reassigned (a rebuild closes the native picker on many phones). */
 function renderModeSelects(d, f, selM) {
   ['login', 'status'].forEach(function(which) {
-    var wrap = document.getElementById('mode-wrap-' + which);
-    var sel  = document.getElementById('mode-select-' + which);
+    var wrap  = document.getElementById('mode-wrap-' + which);
+    var sel   = document.getElementById('mode-select-' + which);
+    var split = document.getElementById('split-' + which);
     if (!wrap || !sel) return;
-    wrap.style.display = f.selectorShown ? 'block' : 'none';
+    // The dropdown is the right end of Pause / Resume, so it needs the button:
+    // on the login view only while the Resume button is on screen.
+    var btn  = document.getElementById(which === 'login' ? 'btn-resume' : 'btn-pause');
+    var show = !!f.dropdownShown && !!btn && btn.style.display !== 'none';
+    wrap.style.display = show ? 'flex' : 'none';
+    if (split) {
+      if (show) split.classList.add('has-mode'); else split.classList.remove('has-mode');
+      if (which === 'login') split.style.display = (btn && btn.style.display !== 'none') ? 'flex' : 'none';
+    }
     sel.options[0].disabled = !(f.timeUsable || selM === 'time');
     sel.options[1].disabled = !(f.dataUsable || selM === 'data');
     if (!_modeBusy && sel.value !== selM && document.activeElement !== sel) sel.value = selM;
@@ -2141,7 +2174,9 @@ function checkStatus() {
       if (d.logged_in) {
         renderDeviceInfo(d, 's');
         if (!_coinSID && !_queuePollID && !_coinPendingWait) show('v-status');
-        document.getElementById('btn-pause').textContent = (f.running === 'data') ? 'Pause Data' : 'Pause Time';
+        // With the dropdown on the button the mode is read from the dropdown, so
+        // the label is just "Pause"; alone, it names the mode that runs.
+        document.getElementById('btn-pause').textContent = f.dropdownShown ? 'Pause' : ((f.running === 'data') ? 'Pause Data' : 'Pause Time');
         if (f.running === 'data') {
           // Data cannot count down in the browser (4.6): no local timer, the
           // figure is the server's, and a time countdown left over from before
@@ -2236,7 +2271,7 @@ function renderPausedView(d, f, selM) {
   }
 
   var rb = document.getElementById('btn-resume');
-  rb.textContent = 'Resume ' + nm;
+  rb.textContent = f.dropdownShown ? 'Resume' : 'Resume ' + nm;
   rb.style.display = 'block';
 }
 

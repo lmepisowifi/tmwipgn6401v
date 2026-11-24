@@ -331,12 +331,29 @@ html body #v-status .d-flex .btn {
   width: 100%;
   max-width: 295px;
 }
-/* the Time / Data dropdown: the buttons here are 295px wide, but a wrapper with
-   no rule fills the whole column (351px at 390px), wider than the buttons */
-html body #mode-wrap-login,
-html body #mode-wrap-status {
+/* Pause (Resume) is a group: the button and the Time / Data dropdown merged
+   into its right end. The group is as wide as the other buttons; inside it the
+   button takes what the dropdown leaves. */
+html body .split-btn {
   width: 100%;
   max-width: 295px;
+}
+html body #v-login .d-flex .split-btn .btn,
+html body #v-status .d-flex .split-btn .btn {
+  width: auto;
+  max-width: none;
+}
+html body .split-btn .mode-wrap {
+  border-radius: 0 2px 2px 0;
+  border-left-color: rgba(255, 255, 255, .5);
+}
+html body .split-btn .mode-select {
+  font-size: 1rem !important;
+  font-weight: 400 !important;
+  line-height: 1.6;
+  letter-spacing: 0;
+  text-transform: none;
+  padding: 0 2rem 0 .75rem !important;
 }
 
 /* Cancel in the coin window: red, like Pause */
