@@ -1729,6 +1729,17 @@ function portalFlags(d) {
   return f;
 }
 
+/* D-45: while the Time / Data dropdown shows, the Resume button says only "Resume" and the
+   dropdown names the kind, so a hint to try Resume again must say which kind to choose. kind is
+   the one just added (so it is held); the other kind is judged from the last status reply. */
+function resumeTap(kind) {
+  var Kd = (kind === 'data') ? 'Data' : 'Time';
+  var f = _lastS ? portalFlags(_lastS) : null;
+  var other = !!f && !f.legacy && (kind === 'data' ? (f.timeUsable || f.running === 'time')
+                                                   : (f.dataUsable || f.running === 'data'));
+  return other ? 'Choose ' + Kd + ' and tap Resume' : 'Tap Resume ' + Kd;
+}
+
 /* selMode (4.1.2). Running: the running mode. Paused: the customer's last pick
    in the dropdown if that mode is still usable, else the server's resume_mode. */
 function pickSelMode(d, f) {
@@ -2244,7 +2255,9 @@ function pausedShown(d, f) {
 function renderPausedView(d, f, selM) {
   var nm = (selM === 'data') ? 'Data' : 'Time';
   document.getElementById('login-title').textContent = nm + ' Paused';
-  document.getElementById('login-sub').textContent   = 'You can click the Resume ' + nm + ' Button to continue surfing.';
+  document.getElementById('login-sub').textContent   = f.dropdownShown
+    ? 'You can click the Resume Button to continue surfing.'
+    : 'You can click the Resume ' + nm + ' Button to continue surfing.';
 
   document.getElementById('resume-progress-wrap').style.display = '';
 
@@ -2445,10 +2458,11 @@ function voucherToast(d) {
   if (d.balance_only === true)
     return ['success', 'Added ' + added + ' to your data balance. You are still using time.'];
   if (d.online === false) {
+    var tap = resumeTap('data');
     var why = {
-      no_class:    'Your device could not be set up for data yet. Tap Resume Data to try again.',
+      no_class:    'Your device could not be set up for data yet. ' + tap + ' to try again.',
       whitelisted: 'This device has unlimited access.',
-      rules:       'It could not be started right now. Tap Resume Data to try again.'
+      rules:       'It could not be started right now. ' + tap + ' to try again.'
     }[d.reason];
     return ['warning', 'Data added: ' + added + '. It is saved in your balance.' + (why ? ' ' + why : '')];
   }
@@ -3039,7 +3053,7 @@ function onConvertReply(to, d) {
     msg = amt + " added. You're online on " + Tm + '.';
     online = true;
   } else if (d.reason === 'no_class') {
-    msg = amt + ' added. Your device could not be set up for data yet. Tap Resume Data to try again.';
+    msg = amt + ' added. Your device could not be set up for data yet. ' + resumeTap('data') + ' to try again.';
     warn = true;
   } else if (d.mode === 'none') {
     msg = 'Added ' + amt + ' to your ' + Tm + ' balance. Tap Resume to use it.';
