@@ -39,19 +39,36 @@
         .pon-signal-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; }
         .pon-signal-badge.no-signal  { background: rgba(244,67,54,.15); color: var(--lme-danger, #ef9a9a); }
         .pon-signal-badge.has-signal { background: rgba(76,175,80,.15);  color: var(--lme-ok, #81c784); }
-        .pon-signal-badge .dot, .port-status-badge .dot, .wan-status-badge .dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+        .pon-signal-badge .dot, .wan-status-badge .dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
         .pon-signal-badge.no-signal .dot  { background: var(--lme-danger, #ef9a9a); }
         .pon-signal-badge.has-signal .dot { background: var(--lme-ok, #81c784); }
         .pon-no-signal { color: var(--text-secondary); font-style: italic; font-size: 12px; }
-        .port-status-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; }
-        .port-status-badge.port-up   { background: rgba(76,175,80,.15);  color: var(--lme-ok, #81c784); }
-        .port-status-badge.port-down { background: var(--lme-tint-2, rgba(255,255,255,.07)); color: var(--text-secondary); }
-        .port-status-badge.port-unknown { background: rgba(255,152,0,.13); color: var(--lme-warn, #ffb74d); }
-        .port-status-badge.port-up .dot   { background: var(--lme-ok, #81c784); animation: port-pulse 2.4s ease-in-out infinite; }
-        .port-status-badge.port-down .dot { background: var(--lme-tint-3, rgba(255,255,255,.25)); }
-        .port-status-badge.port-unknown .dot { background: var(--lme-warn, #ffb74d); }
+        /* LAN Ports: one RJ45 tile per port. Up = accent outline, Down = muted, anything else = amber.
+           The up colour is --lme-port-up (defined for light mode in style.css); change the fallback below to retheme. */
+        /* Four equal columns that shrink with the card (tiles stay 64px on wide screens), so the
+           four ports never wrap to a second row on a phone. */
+        .lan-ports { display: grid; grid-template-columns: repeat(4, minmax(0, 64px)); gap: 14px clamp(6px, 2.5vw, 12px); }
+        .lan-ports > div { min-width: 0; }
+        .lan-port { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 100%; min-width: 0; background: none; border: 0; padding: 0; margin: 0; font: inherit; cursor: pointer; border-radius: 12px; }
+        .lan-port:focus-visible { outline: 2px solid var(--accent-color, #fff); outline-offset: 3px; }
+        .lan-port:hover .lan-port-tile { background: var(--lme-tint-1, rgba(255,255,255,.05)); }
+        .lan-port.sel .lan-port-tile { background: var(--lme-tint-2, rgba(255,255,255,.08)); box-shadow: 0 0 0 1px currentColor; }
+        .lan-port-tile { width: 100%; aspect-ratio: 1 / 1; box-sizing: border-box; border: 1.5px solid currentColor; border-radius: 9px; display: block; }
+        .lan-port-tile svg { width: 100%; height: 100%; display: block; }
+        .lan-port-speed { font-size: clamp(9px, 3.2vw, 12px); line-height: 16px; min-height: 16px; color: var(--text-primary); white-space: nowrap; }
+        .lan-port.port-up      { color: var(--lme-port-up, #a3d714); }
+        .lan-port.port-down    { color: var(--text-muted, #8a8a8a); }
+        .lan-port.port-unknown { color: var(--lme-warn, #ffb74d); }
+        .lan-port-skel { display: block; width: 100%; aspect-ratio: 1 / 1; border-radius: 9px; }
+        /* click-to-expand detail under the tiles */
+        .lan-detail { margin-top: 14px; padding: 12px 16px; border-radius: 8px; background: var(--lme-tint-1, rgba(255,255,255,.04)); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 24px; }
+        .lan-detail[hidden] { display: none; }
+        .lan-detail-rows { font-size: 13px; line-height: 1.75; min-width: 0; }
+        .lan-detail-rows .k { color: var(--text-secondary); margin-right: 6px; }
+        .lan-detail-rows .mono { font-family: monospace; word-break: break-all; }
+        .lan-detail-rates { display: flex; flex-direction: column; gap: 2px; font-size: 18px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .lan-detail-rates .dir { color: var(--text-secondary); font-weight: 400; margin-right: 4px; }
         @keyframes port-pulse { 0%,100%{opacity:1} 50%{opacity:.35} }
-        .port-link-detail { font-size: 12px; color: var(--text-secondary); margin-left: 8px; }
         .wan-status-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; }
         .wan-status-badge.wan-up    { background: rgba(76,175,80,.15);  color: var(--lme-ok, #81c784); }
         .wan-status-badge.wan-down  { background: rgba(244,67,54,.15); color: var(--lme-danger, #ef9a9a); }
@@ -216,10 +233,10 @@
         lan: [
             '<div class="col-12 col-lg-6"><div class="card h-100">',
             '<div class="card-header">LAN Ports</div><div class="card-body">',
-            '<div class="status-row"><span class="status-label">LAN 1</span><span class="status-value" id="lan-p0">'+sk('140px')+'</span></div>',
-            '<div class="status-row"><span class="status-label">LAN 2</span><span class="status-value" id="lan-p1">'+sk('140px')+'</span></div>',
-            '<div class="status-row"><span class="status-label">LAN 3</span><span class="status-value" id="lan-p2">'+sk('140px')+'</span></div>',
-            '<div class="status-row"><span class="status-label">LAN 4</span><span class="status-value" id="lan-p3">'+sk('140px')+'</span></div>',
+            '<div class="lan-ports">',
+            [0,1,2,3].map(function(n){ return '<div id="lan-p'+n+'">'+'<span class="skeleton lan-port-skel"></span></div>'; }).join(''),
+            '</div>',
+            '<div id="lan-detail" class="lan-detail" role="region" aria-live="off" hidden></div>',
             '</div></div></div>'
         ].join(''),
 
@@ -390,23 +407,131 @@
             .catch(function(){});
     }
 
+    // ── LAN Ports ─────────────────────────────────────────────────────────────
+    // One RJ45 tile per port. State is carried by colour AND the UP/DOWN/? text inside the tile,
+    // so it still reads without colour. Speed shows under linked ports as e.g. "1000M (F)".
+    // Clicking a tile (or Enter/Space) opens a detail panel under the row: interface name,
+    // link speed and live up/down rates. The rates are computed here by diffing the cumulative
+    // rx/tx byte counters from two consecutive polls. Seen from the client, rx = upload, tx = download.
+    var _lanSel = -1;        // selected port index, -1 = none
+    var _lanData = null;     // last lan_link_status payload
+    var _lanPrev = [];       // last counter sample per port: {t, rx, tx}
+    var _lanRate = [];       // latest computed rate per port: {up, down} in bytes/s, or null
+
+    function fmtRate(b){
+        if(b == null || !isFinite(b)) return '—';
+        var u = ['B/s','KB/s','MB/s','GB/s'], i = 0;
+        while(b >= 1000 && i < 3){ b /= 1000; i++; }
+        return (i === 0 ? Math.round(b) : b.toFixed(b < 10 ? 1 : 0)) + ' ' + u[i];
+    }
+
+    function lanDuplex(p){
+        var d = (p.duplex||'').toLowerCase();
+        return d.indexOf('full')===0 ? 'F' : d.indexOf('half')===0 ? 'H' : '';
+    }
+
+    function lanPortHtml(p, n){
+        p = p || {};
+        var s = (p.status||'').toLowerCase(), cls, word, size, speed = '', desc;
+        if(s==='up'){
+            cls = 'port-up'; word = 'UP'; size = 14;
+            var dl = lanDuplex(p);
+            speed = esc(p.speed) + (dl ? ' ('+dl+')' : '');
+            desc = 'Up, ' + p.speed + (dl ? (dl==='F' ? ' full duplex' : ' half duplex') : '');
+        } else if(s==='down'){
+            cls = 'port-down'; word = 'DOWN'; size = 11; desc = 'Down';
+        } else {
+            cls = 'port-unknown'; word = '?'; size = 16; desc = p.status || 'Unknown';
+        }
+        var pins = '';
+        for(var k=0;k<4;k++) pins += '<rect x="'+(17.5+k*8)+'" y="43.5" width="5" height="3" rx="1.5" fill="currentColor"'+(s==='up'?'':' opacity=".6"')+'/>';
+        var svg = '<svg viewBox="0 0 64 64" aria-hidden="true" focusable="false"><g transform="translate(0,-1.5)">'
+            + '<path d="M13 25h9v-5.5c0-1.9 1.1-3 3-3h14c1.9 0 3 1.1 3 3V25h9c2 0 3 1 3 3v20c0 2-1 3-3 3H13c-2 0-3-1-3-3V28c0-2 1-3 3-3z" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round" opacity="'+(s==='up'?1:.75)+'"/>'
+            + '<text x="32" y="'+(s==='up'?'38':'37')+'" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="'+size+'" fill="currentColor">'+word+'</text>'
+            + pins + '</g></svg>';
+        var label = 'LAN ' + (n+1) + ': ' + desc;
+        var attr = esc(label).replace(/"/g,'&quot;');
+        return '<button type="button" class="lan-port '+cls+(n===_lanSel?' sel':'')+'" data-port="'+n+'"'
+            + ' aria-expanded="'+(n===_lanSel)+'" aria-controls="lan-detail" aria-label="'+attr+'. Show details" title="'+attr+'">'
+            + '<span class="lan-port-tile">'+svg+'</span>'
+            + '<span class="lan-port-speed">'+speed+'</span></button>';
+    }
+
+    // Turn the cumulative counters from this poll into per-second rates against the previous poll.
+    function lanTrack(d){
+        var now = Date.now();
+        for(var n=0;n<4;n++){
+            var p = d && d['port'+n];
+            if(!p || p.rx === undefined || p.tx === undefined){ _lanRate[n] = null; continue; }
+            var rx = Number(p.rx), tx = Number(p.tx), pr = _lanPrev[n];
+            if(pr && now > pr.t && rx >= pr.rx && tx >= pr.tx){
+                var dt = (now - pr.t) / 1000;
+                _lanRate[n] = { up: (rx - pr.rx) / dt, down: (tx - pr.tx) / dt };
+            } else {
+                _lanRate[n] = null;   // first sample, or the counters reset
+            }
+            _lanPrev[n] = { t: now, rx: rx, tx: tx };
+        }
+    }
+
+    // Replace a tile only when its markup changed, so a 5 s poll doesn't drop keyboard focus.
+    function lanSetSlot(n, html){
+        var slot = document.getElementById('lan-p'+n);
+        if(!slot || slot._h === html) return;
+        var hadFocus = slot.contains(document.activeElement);
+        slot.innerHTML = html; slot._h = html;
+        if(hadFocus){ var b = slot.querySelector('.lan-port'); if(b) b.focus(); }
+    }
+
+    function renderLanDetail(){
+        var el = document.getElementById('lan-detail');
+        if(!el) return;
+        var n = _lanSel, p = _lanData && _lanData['port'+n];
+        if(n < 0 || !p){ el.hidden = true; el.innerHTML = ''; return; }
+        var s = (p.status||'').toLowerCase();
+        var iface = p.iface || ('eth0.' + (n+2));
+        var dl = lanDuplex(p);
+        var link = s==='up' ? esc(p.speed) + (dl ? (dl==='F' ? ' full duplex' : ' half duplex') : '')
+                 : s==='down' ? 'Link down' : esc(p.status || 'Unknown');
+        var r = s==='up' ? _lanRate[n] : (s==='down' ? { up: 0, down: 0 } : null);
+        el.innerHTML =
+            '<div class="lan-detail-rows">'
+          +   '<div><span class="k">Name:</span><span class="mono">'+esc(iface)+'</span> (LAN '+(n+1)+')</div>'
+          +   '<div><span class="k">Speed:</span>'+link+'</div>'
+          + '</div>'
+          + '<div class="lan-detail-rates">'
+          +   '<span><span class="dir" aria-hidden="true">&uarr;</span><span class="visually-hidden">Upload </span>'+fmtRate(r && r.up)+'</span>'
+          +   '<span><span class="dir" aria-hidden="true">&darr;</span><span class="visually-hidden">Download </span>'+fmtRate(r && r.down)+'</span>'
+          + '</div>';
+        el.hidden = false;
+    }
+
+    function renderLan(){
+        for(var n=0;n<4;n++) lanSetSlot(n, lanPortHtml(_lanData && _lanData['port'+n], n));
+        renderLanDetail();
+    }
+
     function fetchLanLink() {
         fetch('/cgi-bin/lme.cgi?action=lan_link_status')
             .then(function(r){return r.json();})
-            .then(function(d){
-                function portHtml(p){
-                    var s=(p.status||'').toLowerCase();
-                    if(s==='up') return '<span class="port-status-badge port-up"><span class="dot"></span>Up</span><span class="port-link-detail">'+esc(p.speed)+' &middot; '+esc(p.duplex)+'</span>';
-                    if(s==='down') return '<span class="port-status-badge port-down"><span class="dot"></span>Down</span>';
-                    return '<span class="port-status-badge port-unknown"><span class="dot"></span>'+esc(p.status||'Unknown')+'</span>';
-                }
-                set('lan-p0', portHtml(d.port0));
-                set('lan-p1', portHtml(d.port1));
-                set('lan-p2', portHtml(d.port2));
-                set('lan-p3', portHtml(d.port3));
-            })
-            .catch(function(){ set('lan-p0','—'); set('lan-p1','—'); set('lan-p2','—'); set('lan-p3','—'); });
+            .then(function(d){ _lanData = d; lanTrack(d); renderLan(); })
+            .catch(function(){ _lanData = null; _lanRate = []; _lanPrev = []; renderLan(); });
     }
+
+    // Tiles are rebuilt by the poll, so listen on the document rather than on each button.
+    document.addEventListener('click', function(e){
+        var b = e.target.closest && e.target.closest('.lan-port');
+        if(!b) return;
+        var n = parseInt(b.getAttribute('data-port'), 10);
+        _lanSel = (_lanSel === n) ? -1 : n;
+        renderLan();
+    });
+    document.addEventListener('keydown', function(e){
+        if(e.key === 'Escape' && _lanSel >= 0){
+            var n = _lanSel; _lanSel = -1; renderLan();
+            var b = document.querySelector('.lan-port[data-port="'+n+'"]'); if(b) b.focus();
+        }
+    });
 
     // WLAN encrypt code -> short label (same table as wlansecurity.html's
     // ENC_LABELS / sitesurvey.html's mapEnc). `wep` overrides encrypt since

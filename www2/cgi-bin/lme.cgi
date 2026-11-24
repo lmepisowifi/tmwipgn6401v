@@ -1215,6 +1215,19 @@ EOF_OMCI_FIELDS
         P3_SPEED=$( echo "$RAW3" | busybox awk '/^[[:space:]]*3[[:space:]]/{print $3; exit}' | busybox tr -d '\r\n')
         P3_DUPLEX=$(echo "$RAW3" | busybox awk '/^[[:space:]]*3[[:space:]]/{print $4; exit}' | busybox tr -d '\r\n')
 
+        # Per-port extras for the dashboard's click-to-expand detail: cumulative rx/tx byte
+        # counters (the page diffs successive polls to get a rate).
+        # Seen from the client: rx = what the device uploads, tx = what it downloads.
+        LAN_CNT=$(busybox awk '{ i=index($0,":"); if(!i) next; n=substr($0,1,i-1); gsub(/[ \t]/,"",n); if(n ~ /^eth0\.[2-5]$/){ split(substr($0,i+1),a," "); print n, a[1], a[9] } }' /proc/net/dev 2>/dev/null)
+        lan_extra() {
+            _if="eth0.$(($1 + 2))"
+            set -- "$1" $(echo "$LAN_CNT" | busybox awk -v n="$_if" '$1==n{print $2, $3; exit}')
+            case "$2" in ''|*[!0-9]*) set -- "$1" 0 "$3" ;; esac
+            case "$3" in ''|*[!0-9]*) set -- "$1" "$2" 0 ;; esac
+            eval "L$1_RX=\"\$2\"; L$1_TX=\"\$3\""
+        }
+        lan_extra 0; lan_extra 1; lan_extra 2; lan_extra 3
+
         [ -z "$P0_STATUS" ] && P0_STATUS="Unknown"
         [ -z "$P0_SPEED"  ] && P0_SPEED="-"
         [ -z "$P0_DUPLEX" ] && P0_DUPLEX="-"
@@ -1230,11 +1243,11 @@ EOF_OMCI_FIELDS
 
         printf "Status: 200 OK\r\n"
         printf "Content-Type: application/json\r\n\r\n"
-        printf '{"port0":{"status":"%s","speed":"%s","duplex":"%s"},"port1":{"status":"%s","speed":"%s","duplex":"%s"},"port2":{"status":"%s","speed":"%s","duplex":"%s"},"port3":{"status":"%s","speed":"%s","duplex":"%s"}}' \
-            "$P0_STATUS" "$P0_SPEED" "$P0_DUPLEX" \
-            "$P1_STATUS" "$P1_SPEED" "$P1_DUPLEX" \
-            "$P2_STATUS" "$P2_SPEED" "$P2_DUPLEX" \
-            "$P3_STATUS" "$P3_SPEED" "$P3_DUPLEX"
+        printf '{"port0":{"status":"%s","speed":"%s","duplex":"%s","iface":"eth0.2","rx":%s,"tx":%s},"port1":{"status":"%s","speed":"%s","duplex":"%s","iface":"eth0.3","rx":%s,"tx":%s},"port2":{"status":"%s","speed":"%s","duplex":"%s","iface":"eth0.4","rx":%s,"tx":%s},"port3":{"status":"%s","speed":"%s","duplex":"%s","iface":"eth0.5","rx":%s,"tx":%s}}' \
+            "$P0_STATUS" "$P0_SPEED" "$P0_DUPLEX" "$L0_RX" "$L0_TX" \
+            "$P1_STATUS" "$P1_SPEED" "$P1_DUPLEX" "$L1_RX" "$L1_TX" \
+            "$P2_STATUS" "$P2_SPEED" "$P2_DUPLEX" "$L2_RX" "$L2_TX" \
+            "$P3_STATUS" "$P3_SPEED" "$P3_DUPLEX" "$L3_RX" "$L3_TX"
         exit 0
     fi
 
