@@ -646,10 +646,15 @@
     .mode-select:focus { box-shadow: none !important; }
     .mode-wrap:focus-within { box-shadow: var(--focus-shadow); }
     .mode-select option { background: var(--bg-surface); color: var(--text-primary); }
-    /* The dropdown is 16px on phones (iOS zooms into a smaller one), so beside it
-       the stock theme's button label is 16px too; the other themes size both. */
+    /* The dropdown must be 16px on phones (iOS zooms into a smaller one), but the stock
+       theme's buttons are 12px. So there the real <select> stays 16px, covers the whole
+       dropdown invisibly and takes the taps, and .mode-label under it shows the chosen
+       kind in the button's own size (syncModeLabel keeps it in step). The other themes
+       size the button and the dropdown alike and keep the plain select. */
+    .mode-label { display: none; }
     @media (max-width: 768px), (pointer: coarse) {
-      html[data-lme-theme="default"] .split-btn.has-mode .btn { font-size: 16px !important; }
+      html[data-lme-theme="default"] .mode-label { display: block; align-self: center; font-size: 12px; font-weight: 700; line-height: 1.5; white-space: nowrap; padding: 0 28px 0 12px; }
+      html[data-lme-theme="default"] .mode-wrap .mode-select { position: absolute; top: 0; left: 0; width: 100%; height: 100% !important; padding: 0 !important; opacity: 0; }
     }
     .mode-select option:disabled { color: var(--text-secondary); }
 
@@ -1082,6 +1087,7 @@
           <div class="split-btn" id="split-login" style="display:none;">
             <button class="btn btn-primary" id="btn-resume" onclick="doResume()" style="display:none;">Resume Time</button>
             <div class="mode-wrap" id="mode-wrap-login" style="display:none;">
+              <span class="mode-label" id="mode-label-login" aria-hidden="true">Time</span>
               <select class="form-control mode-select" id="mode-select-login" aria-label="Mode" onchange="onModeChange('login')">
                 <option value="time">Time</option>
                 <option value="data">Data</option>
@@ -1155,6 +1161,7 @@
           <div class="split-btn" id="split-status">
             <button class="btn btn-danger" id="btn-pause" onclick="doLogout()">Pause Time</button>
             <div class="mode-wrap" id="mode-wrap-status" style="display:none;">
+              <span class="mode-label" id="mode-label-status" aria-hidden="true">Time</span>
               <select class="form-control mode-select" id="mode-select-status" aria-label="Mode" onchange="onModeChange('status')">
                 <option value="time">Time</option>
                 <option value="data">Data</option>
@@ -1840,6 +1847,14 @@ function retryStatusSoon() {
   _retryID = setTimeout(function() { _retryID = null; checkStatus(); }, 1500);
 }
 
+/* D-45: the default theme on phones draws the chosen kind in .mode-label and hides the
+   real select (see .mode-label in the CSS), so the text follows the select's own value. */
+function syncModeLabel(which) {
+  var sel = document.getElementById('mode-select-' + which);
+  var lab = document.getElementById('mode-label-' + which);
+  if (sel && lab && sel.selectedIndex >= 0) lab.textContent = sel.options[sel.selectedIndex].text;
+}
+
 /* 4.3.1: the dropdown. Updated in place; a <select> that has focus is never
    rebuilt or reassigned (a rebuild closes the native picker on many phones). */
 function renderModeSelects(d, f, selM) {
@@ -1860,6 +1875,7 @@ function renderModeSelects(d, f, selM) {
     sel.options[0].disabled = !(f.timeUsable || selM === 'time');
     sel.options[1].disabled = !(f.dataUsable || selM === 'data');
     if (!_modeBusy && sel.value !== selM && document.activeElement !== sel) sel.value = selM;
+    syncModeLabel(which);
   });
 }
 
@@ -1874,6 +1890,7 @@ var _modeMsgs = {
    change, no request. Running: switch now. */
 function onModeChange(which) {
   var sel = document.getElementById('mode-select-' + which);
+  syncModeLabel(which);
   if (!sel || !_lastS) return;
   if (which === 'login') {
     _userSel = sel.value;
@@ -1903,7 +1920,7 @@ function doSwitchMode(to) {
   }
   function failed(msg) {
     done();
-    if (sel) sel.value = running;
+    if (sel) { sel.value = running; syncModeLabel('status'); }
     toastr.error(msg);
   }
   // The old mode keeps running until the server answers (a failed switch never
