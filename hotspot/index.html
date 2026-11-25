@@ -664,7 +664,6 @@
     .convert-sub { display: block; font-size: 0.78em; font-weight: 400; text-transform: none; letter-spacing: 0; opacity: 0.85; margin-top: 2px; }
     .coin-row-tap { cursor: pointer; }
     .coin-row-tap:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 1px; }
-    .rates-block-title { font-size: 12px; font-weight: 700; color: var(--text-primary); text-transform: uppercase; letter-spacing: 0.06em; margin-top: 4px; }
 
     /* ======================================= LOADING SPINNER ======================================= */
     .portal-spinner {
@@ -794,6 +793,30 @@
     .rates-row:hover { border-color: var(--coin-val-color) !important; background: var(--bg-surface-hover); }
     .rates-row .rp { color: var(--coin-val-color) !important; font-weight: 700; font-size: 15px; font-family: 'SFMono-Regular', Consolas, monospace; }
     .rates-row .rt { color: var(--text-primary); font-size: 13px; font-weight: 700; }
+    /* WiFi Rates popup (spec 4.4.7, #32): one table per type, a Time | Data tab bar when both types have
+       rates. Every colour is a theme variable; banner-classic and rainbow-line add their own rules. */
+    .rates-tabs { display: flex; flex-shrink: 0; border-bottom: 1px solid var(--border-color); background: var(--bg-surface); }
+    .rates-tabs[hidden] { display: none; }
+    .rates-tab { flex: 1 1 0; min-height: 44px; margin: 0; padding: 0 12px; background: none; border: 0; border-bottom: 3px solid transparent; border-radius: 0; color: var(--text-secondary); font-family: inherit; font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; cursor: pointer; }
+    .rates-tab[aria-selected="true"] { color: var(--text-primary); border-bottom-color: var(--coin-val-color); }
+    .rates-tab:focus-visible { outline: 2px solid var(--accent-color); outline-offset: -3px; }
+    /* with tabs the popup is pinned to the top, so the tab bar stays where the finger is when a shorter or
+       longer list takes over (a centred popup would move by half the difference in height) */
+    .rates-modal.tabbed { align-self: flex-start; margin-top: 4vh; max-height: calc(96vh - 2.5rem); }
+    .rates-table-wrap { border: 1px solid var(--border-color); border-radius: 8px; overflow: hidden; background: var(--bg-input); }
+    .rates-table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: center; }
+    .rates-table th { padding: 9px 6px; background: var(--bg-surface-hover); color: var(--text-secondary); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; overflow-wrap: anywhere; }
+    .rates-table td { padding: 11px 6px; border-top: 1px solid var(--border-color); overflow-wrap: anywhere; }
+    .rates-table th + th, .rates-table td + td { border-left: 1px solid var(--border-color); }
+    .rates-table tbody tr:nth-child(even) td { background: var(--bg-surface); }
+    .rates-table tbody tr:hover td { background: var(--bg-surface-hover); }
+    .rates-table .rp { color: var(--coin-val-color) !important; font-weight: 700; font-size: 15px; font-family: 'SFMono-Regular', Consolas, monospace; }
+    .rates-table .rt, .rates-table .rv { color: var(--text-primary); font-size: 13px; font-weight: 700; }
+    .rates-table .rv.none { color: var(--text-secondary); font-weight: 400; }
+    @media (max-width: 300px) {   /* a 360 px phone at 150 % zoom: keep the headings whole */
+      .rates-table th { padding: 9px 3px; font-size: 10px; letter-spacing: 0; }
+      .rates-table td { padding-left: 3px; padding-right: 3px; }
+    }
     .nodemcu-row { display: flex; align-items: center; justify-content: space-between; background: var(--bg-input); border: 1px solid var(--border-color); border-radius: 8px; padding: 14px 16px; transition: border-color 0.2s, background-color 0.2s; cursor: pointer; }
     .nodemcu-row:hover, .nodemcu-row:active { border-color: var(--coin-val-color) !important; background: var(--bg-surface-hover); }
     .nodemcu-row .nm-name { color: var(--text-primary); font-size: 15px; font-weight: 700; }
@@ -1212,13 +1235,13 @@
 </div>
 
 <div class="rates-modal-overlay" id="rates-modal-overlay" onclick="if (event.target === this) closeRatesModal();">
-  <div class="rates-modal">
+  <div class="rates-modal" id="rates-modal">
     <div class="rates-modal-header">
       <span class="rates-modal-title">· WiFi Rates</span>
       <button class="rates-modal-close" onclick="closeRatesModal()" aria-label="Close">&times;</button>
     </div>
+    <div class="rates-tabs" id="rates-tabs" role="tablist" aria-label="Rates" hidden></div>
     <div class="rates-modal-body">
-      <p class="rates-modal-sub" id="rates-sub">Amount | Time </p>
       <div class="rates-list" id="rates-list"></div>
     </div>
   </div>
@@ -2602,6 +2625,8 @@ document.addEventListener('keydown', function(e) {
 
   if (e.key !== 'Enter') return;
   if (coinOpen) return;
+  var ratesBox = document.getElementById('rates-modal-overlay');
+  if (ratesBox && ratesBox.classList.contains('open')) return;   // #32: Enter on a tab must not resume or log in behind the popup
 
   var loginView     = document.getElementById('v-login');
   var statusView    = document.getElementById('v-status');
@@ -2722,77 +2747,145 @@ function doQueueCancel() {
 /* ────────────────────────────────────────────────────────────────
    Coin — rates modal
 ─────────────────────────────────────────────��────────────────── */
-function renderRatesList(ratesStr) {
-  var list = document.getElementById('rates-list');
-  if (!list) return;
-  list.innerHTML = '';
+/* Spec 4.4.7 (D-47, D-48, #32). One table per type: Amount | Time (or Data), plus Validity when at
+   least one rate in that list has one. With both types and a rate in each, a Time | Data tab bar
+   (outside the scrolling body, so it stays in view) and one table at a time; the opening tab is the
+   one the customer last tapped, remembered on the device. */
+var _ratesTabMem = null;   // the last tab tapped, for the life of the page (storage can be unavailable)
+function ratesTabGet() {
+  var v = null;
+  try { v = localStorage.getItem('ratesTab'); } catch (e) {}
+  return (v === 'time' || v === 'data') ? v : _ratesTabMem;
+}
+function ratesTabSet(v) {
+  _ratesTabMem = v;
+  try { localStorage.setItem('ratesTab', v); } catch (e) {}
+}
 
-  var pairs = (ratesStr || '').trim().split(/\s+/).filter(Boolean);
-  if (!pairs.length) {
-    list.innerHTML = '<div class="rates-empty">No rates configured.</div>';
-    return;
-  }
-
-  pairs.forEach(function(pair) {
+/* rows of one list: the peso amount, the time or data cell, and the validity cell ('' = none).
+   The third field of the token is the validity in whole minutes; absent, 0 or not a number is none. */
+function rateRows(str, isData) {
+  return ratePairs(str).map(function(pair) {
     var kv = pair.split(':');
-    if (kv.length < 2) return;
-    var row = document.createElement('div');
-    row.className = 'rates-row';
-    var pesoEl = document.createElement('span');
-    pesoEl.className = 'rp';
-    pesoEl.textContent = '\u20b1' + kv[0];
-    var timeEl = document.createElement('span');
-    timeEl.className = 'rt';
-    timeEl.textContent = fmtMinutesLong(kv[1]);
-    row.appendChild(pesoEl);
-    row.appendChild(timeEl);
-    list.appendChild(row);
+    var v = parseInt(kv[2], 10);
+    return { peso: kv[0],
+             val: isData ? fmtBytes(Math.floor(parseFloat(kv[1]) * 1000000 + 0.5)) : fmtMinutesLong(kv[1]),
+             valid: (v > 0) ? fmtMinutesLong(v) : '' };
   });
 }
 
-/* 4.4.7: with a data rate, one block per enabled type; a heading only when both
-   are enabled. Time-only keeps renderRatesList and today's text. */
-function renderRatesBlocks(c) {
+function rateCell(tag, cls, text) {
+  var c = document.createElement(tag);
+  if (cls) c.className = cls;
+  c.textContent = text;
+  return c;
+}
+
+function rateTable(name, rows) {
+  var withValidity = rows.some(function(r) { return r.valid !== ''; });
+  var wrap = document.createElement('div');
+  wrap.className = 'rates-table-wrap';
+  var t = document.createElement('table');
+  t.className = 'rates-table';
+  var hr = document.createElement('tr');
+  ['Amount', name].concat(withValidity ? ['Validity'] : []).forEach(function(h) {
+    var th = rateCell('th', '', h);
+    th.setAttribute('scope', 'col');
+    hr.appendChild(th);
+  });
+  var head = document.createElement('thead');
+  head.appendChild(hr);
+  t.appendChild(head);
+  var body = document.createElement('tbody');
+  rows.forEach(function(r) {
+    var tr = document.createElement('tr');
+    tr.appendChild(rateCell('td', 'rp', '₱' + r.peso));
+    tr.appendChild(rateCell('td', 'rt', r.val));
+    if (withValidity) tr.appendChild(rateCell('td', r.valid === '' ? 'rv none' : 'rv', r.valid === '' ? 'No expiry' : r.valid));
+    body.appendChild(tr);
+  });
+  t.appendChild(body);
+  wrap.appendChild(t);
+  return wrap;
+}
+
+/* secs: the lists that have rates, Time first: [{ key: 'time' | 'data', name: 'Time' | 'Data', rows: [...] }] */
+function renderRatesPopup(secs) {
   var list = document.getElementById('rates-list');
+  var bar  = document.getElementById('rates-tabs');
+  var box  = document.getElementById('rates-modal');
   if (!list) return;
   list.innerHTML = '';
-  var sub = document.getElementById('rates-sub');
-  if (sub) sub.style.display = 'none';
-  var both = (c.time_enabled === true && c.data_enabled === true);
-  var any = false;
-  function block(name, str, isData) {
-    var pairs = ratePairs(str);
-    if (!pairs.length) return;
-    any = true;
-    if (both) {
-      var h = document.createElement('div');
-      h.className = 'rates-block-title';
-      h.textContent = name;
-      list.appendChild(h);
-    }
-    var sh = document.createElement('p');
-    sh.className = 'rates-modal-sub';
-    sh.style.marginBottom = '0';
-    sh.textContent = 'Amount | ' + name;
-    list.appendChild(sh);
-    pairs.forEach(function(pair) {
-      var kv = pair.split(':');
-      var row = document.createElement('div');
-      row.className = 'rates-row';
-      var pesoEl = document.createElement('span');
-      pesoEl.className = 'rp';
-      pesoEl.textContent = '\u20b1' + kv[0];
-      var valEl = document.createElement('span');
-      valEl.className = 'rt';
-      valEl.textContent = isData ? fmtBytes(Math.floor(parseFloat(kv[1]) * 1000000 + 0.5)) : fmtMinutesLong(kv[1]);
-      row.appendChild(pesoEl);
-      row.appendChild(valEl);
-      list.appendChild(row);
+  if (box) box.className = 'rates-modal';
+  if (bar) { bar.innerHTML = ''; bar.hidden = true; }
+  if (!secs.length) {
+    list.innerHTML = '<div class="rates-empty">No rates configured.</div>';
+    return;
+  }
+  if (secs.length === 1 || !bar) {
+    list.appendChild(rateTable(secs[0].name, secs[0].rows));
+    return;
+  }
+  if (box) box.className = 'rates-modal tabbed';
+  bar.hidden = false;
+  var want = ratesTabGet();
+  var cur = secs[0].key;
+  secs.forEach(function(s) { if (s.key === want) cur = want; });
+  var tabs = [];
+  function pick(key, focus) {
+    secs.forEach(function(s, i) {
+      var on = (s.key === key);
+      tabs[i].tab.setAttribute('aria-selected', on ? 'true' : 'false');
+      tabs[i].tab.tabIndex = on ? 0 : -1;
+      tabs[i].panel.hidden = !on;
+      if (on && focus) tabs[i].tab.focus();
     });
   }
-  if (c.time_enabled !== false) block('Time', c.rates, false);
-  if (c.data_enabled === true) block('Data', c.data_rates, true);
-  if (!any) list.innerHTML = '<div class="rates-empty">No rates configured.</div>';
+  secs.forEach(function(s, i) {
+    var tab = document.createElement('button');
+    tab.type = 'button';
+    tab.className = 'rates-tab';
+    tab.id = 'rates-tab-' + s.key;
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-controls', 'rates-panel-' + s.key);
+    tab.textContent = s.name;
+    var panel = document.createElement('div');
+    panel.className = 'rates-panel';
+    panel.id = 'rates-panel-' + s.key;
+    panel.setAttribute('role', 'tabpanel');
+    panel.setAttribute('aria-labelledby', tab.id);
+    panel.appendChild(rateTable(s.name, s.rows));
+    tab.onclick = function() { pick(s.key, false); ratesTabSet(s.key); };
+    tab.onkeydown = function(e) {
+      var to = -1;
+      if (e.key === 'ArrowRight') to = (i + 1) % secs.length;
+      else if (e.key === 'ArrowLeft') to = (i + secs.length - 1) % secs.length;
+      else if (e.key === 'Home') to = 0;
+      else if (e.key === 'End') to = secs.length - 1;
+      if (to < 0) return;
+      e.preventDefault();
+      pick(secs[to].key, true);
+      ratesTabSet(secs[to].key);
+    };
+    bar.appendChild(tab);
+    list.appendChild(panel);
+    tabs.push({ tab: tab, panel: panel });
+  });
+  pick(cur, false);
+}
+
+/* time-only install (the config has no data keys): the rates string alone */
+function renderRatesList(ratesStr) {
+  var rows = rateRows(ratesStr, false);
+  renderRatesPopup(rows.length ? [{ key: 'time', name: 'Time', rows: rows }] : []);
+}
+
+/* 4.4.7: the config of an install with a data rate; only the enabled types with a rate count */
+function renderRatesBlocks(c) {
+  var secs = [];
+  if (c.time_enabled !== false) { var tr = rateRows(c.rates, false); if (tr.length) secs.push({ key: 'time', name: 'Time', rows: tr }); }
+  if (c.data_enabled === true)  { var dr = rateRows(c.data_rates, true); if (dr.length) secs.push({ key: 'data', name: 'Data', rows: dr }); }
+  renderRatesPopup(secs);
 }
 
 function openRatesModal() {
@@ -2801,8 +2894,6 @@ function openRatesModal() {
     document.getElementById('rates-modal-overlay').classList.add('open');
     return;
   }
-  var rsub = document.getElementById('rates-sub');
-  if (rsub) rsub.style.display = '';
   if (_cachedRates) {
     renderRatesList(_cachedRates);
     document.getElementById('rates-modal-overlay').classList.add('open');

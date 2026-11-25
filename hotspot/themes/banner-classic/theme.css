@@ -590,9 +590,11 @@ html body .rates-modal-title {
   text-transform: none;
 }
 html body .rates-modal-close { font-size: 26px; }
-html body .rates-row,
 html body .nodemcu-row { border-radius: .25rem; background: var(--bg-surface-hover); }
-html body .rates-row .rp { color: #007bff !important; }
+/* WiFi Rates (#32): a plain Bootstrap-style table; the tabs underline in blue */
+html body .rates-table-wrap { border-radius: .25rem; }
+html body .rates-table .rp { color: #007bff !important; }
+html body .rates-tab[aria-selected="true"] { border-bottom-color: #007bff; }
 html body .coin-display {
   border: 1px solid var(--border-color);
   border-radius: .25rem;
