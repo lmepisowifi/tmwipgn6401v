@@ -75,6 +75,17 @@
                     <div class="card-header">System Settings</div>
                     <div class="card-body">
 
+                        <!-- Hostname (MIB DEVICE_NAME) -->
+                        <div class="mb-2">
+                            <label for="device-name" class="form-label">Hostname</label>
+                            <input type="text" class="form-control"
+                                   id="device-name" maxlength="30" autocomplete="off"
+                                   autocapitalize="off" spellcheck="false"
+                                   placeholder="e.g. lmepisowifi">
+                            <div class="field-hint">Letters, digits and hyphens only (1&ndash;30 chars). Applied immediately &mdash; no reboot needed. Leave blank to keep the current hostname</div>
+                            <div class="invalid-feedback" id="device-name-err" style="display:none"></div>
+                        </div>
+
                         <!-- Hardware Serial Number -->
                         <div class="mb-2">
                             <label for="hw-serial" class="form-label">Hardware Serial Number</label>
@@ -196,7 +207,7 @@
     // Form lock / unlock
     // ---------------------------------------------------------------
     function setFormLocked(locked) {
-        var ids = ['hw-serial', 'sys-mac', 'pon-mode', 'eth-port', 'apply-btn', 'pon-auto-toggle'];
+        var ids = ['device-name', 'hw-serial', 'sys-mac', 'pon-mode', 'eth-port', 'apply-btn', 'pon-auto-toggle'];
         ids.forEach(function(id) {
             var el = document.getElementById(id);
             if (!el) return;
@@ -235,6 +246,14 @@
         return null;
     }
 
+    function validateHostname(val) {
+        if (!val) return null;   // blank = leave the stored hostname unchanged
+        if (val.length > 30) return 'Must be 1\u201330 characters';
+        if (!/^[A-Za-z0-9]([A-Za-z0-9\-]{0,28}[A-Za-z0-9])?$/.test(val))
+            return 'Letters, digits and hyphens only; cannot start or end with a hyphen';
+        return null;
+    }
+
     function validateHwSerial(val) {
         if (!val) return 'Hardware serial number is required';
         if (val.length < 4 || val.length > 32) return 'Must be 4\u201332 characters';
@@ -243,6 +262,20 @@
         if (/--/.test(val)) return 'Consecutive hyphens not allowed';
         return null;
     }
+
+    // ---------------------------------------------------------------
+    // Live formatting for hostname input (strip invalid characters)
+    // ---------------------------------------------------------------
+    (function() {
+        var hnInput = document.getElementById('device-name');
+        hnInput.addEventListener('input', function() {
+            var pos = this.selectionStart;
+            var raw = this.value.replace(/[^A-Za-z0-9\-]/g, '');
+            if (raw.length > 30) raw = raw.slice(0, 30);
+            this.value = raw;
+            try { this.setSelectionRange(pos, pos); } catch(e) {}
+        });
+    })();
 
     // ---------------------------------------------------------------
     // Live formatting for HW serial input (force uppercase, strip invalid)
@@ -281,6 +314,7 @@
         fetch('/cgi-bin/lme.cgi?action=system_status', { cache: 'no-store' })
             .then(function(r) { return r.json(); })
             .then(function(d) {
+                document.getElementById('device-name').value = d.device_name || '';
                 document.getElementById('hw-serial').value = d.hw_serial_no || '';
                 document.getElementById('sys-mac').value   = d.mac || '';
                 var sel  = document.getElementById('pon-mode');
@@ -307,6 +341,10 @@
     // Apply settings
     // ---------------------------------------------------------------
     function applySettings() {
+        var hnVal  = document.getElementById('device-name').value.trim();
+        var hnErr  = validateHostname(hnVal);
+        setFieldError('device-name', 'device-name-err', hnErr);
+
         var snVal  = document.getElementById('hw-serial').value.trim().toUpperCase();
         var snErr  = validateHwSerial(snVal);
         setFieldError('hw-serial', 'hw-serial-err', snErr);
@@ -315,14 +353,15 @@
         var macErr = validateMac(macVal);
         setFieldError('sys-mac', 'sys-mac-err', macErr);
 
-        if (snErr || macErr) return;
+        if (hnErr || snErr || macErr) return;
 
         var macRaw  = macVal.replace(/:/g, '').toLowerCase();
         var ponAuto = ponAutoEnabled ? '1' : '0';
         var ponMode = document.getElementById('pon-mode').value;
         var ethPort = document.getElementById('eth-port').value;
 
-        var body = 'hw_serial=' + encodeURIComponent(snVal)
+        var body = (hnVal ? 'device_name=' + encodeURIComponent(hnVal) + '&' : '')
+                 + 'hw_serial=' + encodeURIComponent(snVal)
                  + '&mac='      + encodeURIComponent(macRaw)
                  + '&pon_auto=' + ponAuto
                  + '&pon_mode=' + ponMode

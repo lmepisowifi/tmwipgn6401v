@@ -539,6 +539,11 @@ if [ "$REQUEST_METHOD" = "GET" ]; then
             | busybox grep "=" \
             | busybox cut -d'=' -f2 \
             | busybox tr -d '\r\n' | busybox sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+        DEVICE_NAME=$(mib get DEVICE_NAME 2>/dev/null \
+            | busybox grep "^DEVICE_NAME[[:space:]]*=" \
+            | busybox cut -d'=' -f2- \
+            | busybox tr -d '\r\n' | busybox sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+        ESC_DEVICE_NAME=$(printf '%s' "$DEVICE_NAME" | busybox sed 's/\\/\\\\/g; s/"/\\"/g')
         MAC=$(echo "$MAC_RAW" \
             | busybox sed 's/\(..\)\(..\)\(..\)\(..\)\(..\)\(..\)/\1:\2:\3:\4:\5:\6/' \
             | busybox tr 'a-z' 'A-Z')
@@ -547,8 +552,8 @@ if [ "$REQUEST_METHOD" = "GET" ]; then
         [ -z "$WAN_PHY_PORT" ] && WAN_PHY_PORT=5
         printf "Status: 200 OK\r\n"
         printf "Content-Type: application/json\r\n\r\n"
-        printf '{"hw_serial_no":"%s","mac":"%s","pon_mode":%s,"pon_auto":%s,"wan_phy_port":%s}' \
-            "$HW_SERIAL" "$MAC" "$PON_MODE" "$PON_AUTO" "$WAN_PHY_PORT"
+        printf '{"hw_serial_no":"%s","mac":"%s","pon_mode":%s,"pon_auto":%s,"wan_phy_port":%s,"device_name":"%s"}' \
+            "$HW_SERIAL" "$MAC" "$PON_MODE" "$PON_AUTO" "$WAN_PHY_PORT" "$ESC_DEVICE_NAME"
         exit 0
     fi
 
@@ -1027,11 +1032,32 @@ EOF_OMCI_FIELDS
         # everything else is parsed with shell builtins (this used to spawn ~25 processes).
         DATE_STR=$(busybox date 2>/dev/null)
         UPTIME_RAW=$(busybox uptime 2>/dev/null)
-        case "$UPTIME_RAW" in
-            *"up "*) _u=${UPTIME_RAW##*up }; _u=${_u%%,*} ;;
-            *)       _u=$UPTIME_RAW ;;
-        esac
-        _trim "$_u"; UPTIME_STR=$_T
+        # Uptime as "Xd Yh Zm" (leading zero units dropped: "3h 12m", "7m").
+        # Built from /proc/uptime instead of parsing `uptime`'s output, which
+        # prints "1:06" for under a day and "3 days, 4:12" after that.
+        # (/proc/uptime is read with `read`, no awk: this runs every 5 s.)
+        UP_SECS=
+        [ -r /proc/uptime ] && read -r UP_SECS _up_rest < /proc/uptime
+        UP_SECS=${UP_SECS%%.*}
+        case "$UP_SECS" in ''|*[!0-9]*) UP_SECS="" ;; esac
+        if [ -n "$UP_SECS" ]; then
+            UP_D=$((UP_SECS / 86400))
+            UP_H=$(((UP_SECS % 86400) / 3600))
+            UP_M=$(((UP_SECS % 3600) / 60))
+            if [ "$UP_D" -gt 0 ]; then
+                UPTIME_STR="${UP_D}d ${UP_H}h ${UP_M}m"
+            elif [ "$UP_H" -gt 0 ]; then
+                UPTIME_STR="${UP_H}h ${UP_M}m"
+            else
+                UPTIME_STR="${UP_M}m"
+            fi
+        else
+            case "$UPTIME_RAW" in
+                *"up "*) _u=${UPTIME_RAW##*up }; _u=${_u%%,*} ;;
+                *)       _u=$UPTIME_RAW ;;
+            esac
+            _trim "$_u"; UPTIME_STR=$_T
+        fi
         LOAD_STR=${UPTIME_RAW##*load average: }
         _trim "${LOAD_STR%%,*}"; LOAD1=$_T
         _r=${LOAD_STR#*,}; _trim "${_r%%,*}"; LOAD5=$_T
@@ -1451,7 +1477,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
         exit 0
     fi
 
-    # --- action=system_settings: apply HW S/N, MAC, PON mode ---
+    # --- action=system_settings: apply HW S/N, MAC, PON mode, hostname ---
     if qs_has "action=system_settings"; then
         FORM_HW_SERIAL=$(echo "$POST_DATA" | busybox sed 's/&/\n/g' \
             | busybox grep '^hw_serial=' | busybox cut -d'=' -f2-)
@@ -1471,6 +1497,27 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
         FORM_WAN_PHY_PORT=$(echo "$POST_DATA" \
             | busybox sed -n 's/.*wan_phy_port=\([^&]*\).*/\1/p' \
             | busybox tr -d '\r\n')
+        # Hostname (MIB DEVICE_NAME). Optional: only touched when the field is
+        # present in the POST, so older clients that don't send it are unaffected.
+        FORM_DEVICE_NAME_SET=0
+        FORM_DEVICE_NAME=""
+        if echo "$POST_DATA" | busybox sed 's/&/\n/g' | busybox grep -q '^device_name='; then
+            FORM_DEVICE_NAME_SET=1
+            FORM_DEVICE_NAME=$(echo "$POST_DATA" | busybox sed 's/&/\n/g' \
+                | busybox grep '^device_name=' | busybox cut -d'=' -f2-)
+            FORM_DEVICE_NAME=$(busybox httpd -d "$FORM_DEVICE_NAME" | busybox tr -d '\r\n')
+        fi
+
+        # Validate hostname: letters/digits/hyphens (RFC 952), 1-30 chars, no
+        # leading/trailing hyphen. Also keeps shell metacharacters out of the
+        # value passed to `mib set` / `hostname` below.
+        if [ "$FORM_DEVICE_NAME_SET" = "1" ] \
+           && ! echo "$FORM_DEVICE_NAME" | busybox grep -qE '^[A-Za-z0-9]([A-Za-z0-9-]{0,28}[A-Za-z0-9])?$'; then
+            printf "Status: 400 Bad Request\r\n"
+            printf "Content-Type: text/plain\r\n\r\n"
+            printf "Invalid hostname: 1-30 letters, digits or hyphens, cannot start or end with a hyphen"
+            exit 0
+        fi
 
         # Validate HW Serial: 4-32 uppercase alphanumeric chars (hyphens allowed)
         HW_SN_LEN=$(echo -n "$FORM_HW_SERIAL" | busybox wc -c | busybox tr -d ' ')
@@ -1562,7 +1609,26 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
             mib set PON_MODE 1
         fi
         [ "$NEW_WAN_PHY_PORT" != "$CUR_WAN_PHY_PORT" ] && mib set WAN_PHY_PORT "$NEW_WAN_PHY_PORT"
+        [ "$FORM_DEVICE_NAME_SET" = "1" ] && mib set DEVICE_NAME "$FORM_DEVICE_NAME"
         mib commit
+
+        # Hostname: read DEVICE_NAME back (the MIB can truncate/reject a value)
+        # and, only if it really stored, apply it to the running system now so
+        # no reboot is needed. `hostname` sets the kernel's nodename, which is
+        # what `busybox hostname` / the dashboard read.
+        HOST_ERR=0
+        if [ "$FORM_DEVICE_NAME_SET" = "1" ]; then
+            SAVED_DEVICE_NAME=$(mib get DEVICE_NAME 2>/dev/null \
+                | busybox grep "^DEVICE_NAME[[:space:]]*=" \
+                | busybox cut -d'=' -f2- \
+                | busybox tr -d '\r\n' | busybox sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+            if [ "$SAVED_DEVICE_NAME" = "$FORM_DEVICE_NAME" ]; then
+                busybox hostname "$FORM_DEVICE_NAME" 2>/dev/null
+                [ -w /etc/hostname ] && printf '%s\n' "$FORM_DEVICE_NAME" > /etc/hostname 2>/dev/null
+            else
+                HOST_ERR=1
+            fi
+        fi
 
         # Determine whether a reboot is needed.
         # Only reboot when the effective PON mode or WAN port actually changes,
@@ -1585,6 +1651,13 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
             printf "Content-Type: text/plain\r\n\r\n"
             printf "REBOOT"
             ( sleep 3; [ -f /lmepisowifi/www2/sh/data_flush_reboot.sh ] && sh /lmepisowifi/www2/sh/data_flush_reboot.sh; sync; reboot ) &
+            exit 0
+        fi
+
+        if [ "$HOST_ERR" = "1" ]; then
+            printf "Status: 500 Internal Server Error\r\n"
+            printf "Content-Type: text/plain\r\n\r\n"
+            printf "Other settings saved, but the hostname was not stored (DEVICE_NAME rejected or truncated)"
             exit 0
         fi
 
