@@ -342,12 +342,16 @@ function findSession(mac){ for (var i=0;i<_sessions.length;i++) if (_sessions[i]
 /* ───────────── Sessions as a card list (issue #30) ───────────── */
 function esc(v){ return String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 
-/* The text of one card. The same fields and the same rules as the old table row (what is shown when): a time part unless the row is coins-only or
-   data-only, a data part when there is a data balance, the coins when any are banked. The progress bars are gone; their used/total text is the tooltip. */
+/* The text of one card. A balance is shown only while something is left in it (remaining above 0, so a used-up one is hidden too, and on a box with no
+   data rate as well: user's answers on #30); the line of the mode that is RUNNING stays even in its last second, so a card does not flip to "Empty" just before
+   it expires. Coins are shown when any are banked; a card with no coins and no balance says "Empty", so a Paused pill is not left unexplained. The progress bars
+   are gone; the used/total text is the tooltip. */
 function cardParts(s){
     var hasD = rowHasData(s);
-    var hasTime = !s.coins_only && (s.total>0 || !hasD);          // a data-only row has no time to show
-    var hasBal  = hasD && (s.data_total>0 || s.data_remaining>0);  // there is a data balance (running or paused)
+    var timeRun = !s.coins_only && !s.paused && (!hasD || s.mode==='time');   // a time session is running (a box with no data rate has only time)
+    var dataRun = hasD && !s.coins_only && !s.paused && s.mode==='data';
+    var hasTime = !s.coins_only && (s.remaining>0 || timeRun);
+    var hasBal  = hasD && !s.coins_only && (s.data_remaining>0 || dataRun);
     var pill = s.coins_only
         ? '<span class="status-pill coins-only">Coins Only</span>'
         : (s.paused
@@ -356,11 +360,9 @@ function cardParts(s){
     var info = '<div><span class="sc-lbl">MAC:</span> <span class="sc-v"><code>'+esc(s.mac)+'</code></span></div>';
     if (s.ip && s.ip!=='?') info += '<div class="sc-ip">'+esc(s.ip)+'</div>';
     if (s.available_coins > 0) info += '<div><span class="sc-lbl">Coins:</span> <span class="sc-v">&#8369;'+esc(s.available_coins)+'</span></div>';
-    if (!s.coins_only) {
-        if (hasTime) info += '<div title="'+esc(fmtTime(s.used)+' used / '+fmtTime(s.total)+' total')+'"><span class="sc-lbl">Remaining Time:</span> <span class="sc-v">'+fmtTime(s.remaining)+'</span></div>';
-        if (hasBal)  info += '<div title="'+esc(fmtBytes(s.data_used)+' used / '+fmtBytes(s.data_total)+' total')+'"><span class="sc-lbl">Remaining Data:</span> <span class="sc-v">'+fmtBytes(s.data_remaining)+'</span></div>';
-        if (hasD && !hasTime && !hasBal) info += '<div class="sc-lbl">No balance</div>';
-    }
+    if (hasTime) info += '<div title="'+esc(fmtTime(s.used)+' used / '+fmtTime(s.total)+' total')+'"><span class="sc-lbl">Remaining Time:</span> <span class="sc-v">'+fmtTime(s.remaining)+'</span></div>';
+    if (hasBal)  info += '<div title="'+esc(fmtBytes(s.data_used)+' used / '+fmtBytes(s.data_total)+' total')+'"><span class="sc-lbl">Remaining Data:</span> <span class="sc-v">'+fmtBytes(s.data_remaining)+'</span></div>';
+    if (!(s.available_coins > 0) && !hasTime && !hasBal) info += '<div class="sc-lbl sc-empty">Empty</div>';
     if (s.data_conflict) info += '<div class="sc-warn" title="The MAC-randomisation fix refused to merge this device\'s data balance with another MAC\'s: check both before merging them by hand">⚠ conflict</div>';
     return { info:info, pill:pill };
 }
@@ -445,12 +447,12 @@ function menuItems(kind, mac){
     var s = findSession(mac); if (!s) return items;
     if (s.coins_only) { items.push({k:'remove', t:'Remove', danger:true, run:function(b){ removeUser(mac, b); }}); return items; }
     items.push({k:'addtime', t:'+Time', run:function(b){ openTimeModal('add', mac, b); }});
-    items.push({k:'subtime', t:'\u2212Time', run:function(b){ openTimeModal('remove', mac, b); }});
+    if (s.remaining > 0) items.push({k:'subtime', t:'\u2212Time', run:function(b){ openTimeModal('remove', mac, b); }});   // nothing to remove at 0
     if (rowHasData(s)) {
         items.push({k:'adddata', t:'+Data', run:function(b){ openDataModal('add', mac, b); }});
-        items.push({k:'subdata', t:'\u2212Data', run:function(b){ openDataModal('remove', mac, b); }});
+        if (s.data_remaining > 0) items.push({k:'subdata', t:'\u2212Data', run:function(b){ openDataModal('remove', mac, b); }});
     }
-    items.push({k:'kick',   t:'Kick',   run:function(b){ kickUser(mac, b); }});
+    if (!s.paused) items.push({k:'kick',   t:'Kick',   run:function(b){ kickUser(mac, b); }});   // only while something is running (the user's answer on #30); a paused customer can still be removed
     items.push({k:'remove', t:'Remove', danger:true, run:function(b){ removeUser(mac, b); }});
     return items;
 }
