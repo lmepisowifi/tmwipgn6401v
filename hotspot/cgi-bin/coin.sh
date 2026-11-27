@@ -120,19 +120,19 @@ _users_file_commit() {
 _fmt_secs() {
     # Guard against blank or empty variables
     local s="${1:-0}"
-    
+
     # Strip negative signs if present
     s="${s#-}"
-    
+
     # Force to 0 if containing non-numeric characters
     case "$s" in
         ""|*[!0-9]*) s=0 ;;
     esac
 
-    local d=$(( s / 86400 )) 
-    local h=$(( (s % 86400) / 3600 )) 
-    local m=$(( (s % 3600) / 60 )) 
-    
+    local d=$(( s / 86400 ))
+    local h=$(( (s % 86400) / 3600 ))
+    local m=$(( (s % 3600) / 60 ))
+
     if [ "$d" -gt 0 ]; then printf '%dd %dh %dm' "$d" "$h" "$m"
     elif [ "$h" -gt 0 ]; then printf '%dh %dm' "$h" "$m"
     else printf '%dm' "$m"; fi
