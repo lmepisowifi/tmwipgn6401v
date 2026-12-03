@@ -76,12 +76,28 @@
         .wan-status-badge.wan-up .dot   { background: var(--lme-ok, #81c784); animation: port-pulse 2.4s ease-in-out infinite; }
         .wan-status-badge.wan-down .dot { background: var(--lme-danger, #ef9a9a); }
         .wan-status-badge.wan-other .dot { background: var(--lme-warn, #ffb74d); }
-        .wan-iface-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding: 8px 0; border-bottom: 1px solid var(--lme-tint-1, rgba(255,255,255,.05)); }
-        .wan-iface-row:last-child { border-bottom: none; }
-        .wan-iface-name { font-size: 13px; font-family: monospace; color: var(--text-primary); min-width: 72px; }
+        /* WAN Profile Status: one block per interface, laid out like the Sessions card list (info column left, status pill right) */
+        #wan-profiles-body { padding: 0 !important; }   /* style.css gives .card-body padding:16px !important; each block carries its own */
+        .wan-card { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--border-color); }
+        .wan-card:last-child { border-bottom: none; }
+        .wc-info { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; font-size: 14px; line-height: 1.55; }
+        .wc-info code { color: var(--text-primary); font-size: 13px; }   /* bootstrap makes <code> pink; index.html has no global code rule like the Sessions page */
+        .wc-v { white-space: nowrap; }
+        .wc-lbl { color: var(--text-secondary); }
+        .wc-side { flex: none; display: flex; align-items: center; }
+        .wc-pill { display: inline-block; padding: 6px 14px; font-size: 13px; font-weight: 700; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
+        .wc-pill.wan-up    { background: rgba(76,175,80,.2);  color: var(--lme-ok, #81c784); }
+        .wc-pill.wan-down  { background: rgba(244,67,54,.15); color: var(--lme-danger, #ef9a9a); }
+        .wc-pill.wan-other { background: rgba(255,152,0,.2);  color: var(--lme-warn, #ffb74d); }
+        @media (max-width: 400px) {
+            .wan-card { padding: 10px; gap: 6px; }
+            .wc-info { font-size: 13px; }
+            .wc-info code { font-size: 12px; }
+            .wc-pill { padding: 4px 8px; font-size: 11px; }
+        }
         .wan-iface-detail { font-size: 12px; color: var(--text-secondary); }
         .wan-iface-detail strong { color: var(--text-primary); font-weight: 500; }
-        .wan-empty { font-size: 13px; color: var(--text-secondary); font-style: italic; padding: 2px 0; }
+        .wan-empty { display: block; font-size: 13px; color: var(--text-secondary); font-style: italic; padding: 14px; }
         /* hotspot stats card */
         .hsp-stat { flex: 1 1 0; min-width: 120px; display: flex; flex-direction: column; align-items: center; padding: 10px 16px; border-radius: 8px; background: var(--lme-tint-1, rgba(255,255,255,.04)); gap: 2px; }
         .hsp-stat-val { font-size: 22px; font-weight: 700; color: var(--text-primary); }
@@ -272,7 +288,7 @@
             '<div class="col-12"><div class="card">',
             '<div class="card-header">WAN Profile Status</div>',
             '<div class="card-body" id="wan-profiles-body">',
-            '<div class="wan-iface-row">'+sk('72px')+sk('52px')+sk('130px')+sk('110px')+sk('88px')+sk('88px')+'</div>',
+            '<div class="wan-card"><div class="wc-info"><div>'+sk('90px')+'</div><div>'+sk('130px')+'</div><div>'+sk('110px')+'</div><div>'+sk('80px')+'</div><div>'+sk('80px')+'</div></div><div class="wc-side">'+sk('64px')+'</div></div>',
             '</div></div></div>'
         ].join(''),
 
@@ -637,14 +653,13 @@
                     var st=(p.status||'').toLowerCase();
                     var bc=st==='up'?'wan-up':st==='down'?'wan-down':'wan-other';
                     var lbl=st.charAt(0).toUpperCase()+st.slice(1)||'?';
-                    html+='<div class="wan-iface-row">';
-                    html+='<span class="wan-iface-name">'+esc(p.ifname)+'</span>';
-                    html+='<span class="wan-status-badge '+bc+'"><span class="dot"></span>'+lbl+'</span>';
-                    html+='<span class="wan-iface-detail">IP:&nbsp;<strong>'+esc(p.ipaddr)+'</strong></span>';
-                    html+='<span class="wan-iface-detail">Mask:&nbsp;<strong>'+esc(p.subnetmask)+'</strong></span>';
-                    html+='<span class="wan-iface-detail">RX:&nbsp;<strong>'+esc(p.rx_mb)+'&thinsp;MB</strong></span>';
-                    html+='<span class="wan-iface-detail">TX:&nbsp;<strong>'+esc(p.tx_mb)+'&thinsp;MB</strong></span>';
-                    html+='</div>';
+                    html+='<div class="wan-card"><div class="wc-info">';
+                    html+='<div><span class="wc-lbl">Name:</span> <span class="wc-v"><code>'+esc(p.ifname)+'</code></span></div>';
+                    html+='<div><span class="wc-lbl">IP:</span> <span class="wc-v">'+esc(p.ipaddr)+'</span></div>';
+                    html+='<div><span class="wc-lbl">Mask:</span> <span class="wc-v">'+esc(p.subnetmask)+'</span></div>';
+                    html+='<div><span class="wc-lbl">RX:</span> <span class="wc-v">'+esc(p.rx_mb)+'&thinsp;MB</span></div>';
+                    html+='<div><span class="wc-lbl">TX:</span> <span class="wc-v">'+esc(p.tx_mb)+'&thinsp;MB</span></div>';
+                    html+='</div><div class="wc-side"><span class="wc-pill '+bc+'">'+lbl+'</span></div></div>';
                 });
                 body.innerHTML=html;
             })
