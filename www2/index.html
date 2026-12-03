@@ -56,6 +56,7 @@
         .lan-port-tile { width: 100%; aspect-ratio: 1 / 1; box-sizing: border-box; border: 1.5px solid currentColor; border-radius: 9px; display: block; }
         .lan-port-tile svg { width: 100%; height: 100%; display: block; }
         .lan-port-speed { font-size: clamp(9px, 3.2vw, 12px); line-height: 16px; min-height: 16px; color: var(--text-primary); white-space: nowrap; }
+        .lan-port-speed.off { color: var(--text-secondary); }
         .lan-port.port-up      { color: var(--lme-port-up, #a3d714); }
         .lan-port.port-down    { color: var(--text-muted, #8a8a8a); }
         .lan-port.port-unknown { color: var(--lme-warn, #ffb74d); }
@@ -433,6 +434,7 @@
     var _lanData = null;     // last lan_link_status payload
     var _lanPrev = [];       // last counter sample per port: {t, rx, tx}
     var _lanRate = [];       // latest computed rate per port: {up, down} in bytes/s, or null
+    var _lanPwr = [null, null, null, null];   // saved on/off state per port from lan_status: true on, false off, null unknown
 
     function fmtRate(b){
         if(b == null || !isFinite(b)) return '—';
@@ -459,6 +461,8 @@
         } else {
             cls = 'port-unknown'; word = '?'; size = 16; desc = p.status || 'Unknown';
         }
+        var off = _lanPwr[n] === false;          // the port is switched off on the LAN page: say so where the speed would be
+        if(off){ speed = '(disabled)'; desc += ' (disabled)'; }
         var pins = '';
         for(var k=0;k<4;k++) pins += '<rect x="'+(17.5+k*8)+'" y="43.5" width="5" height="3" rx="1.5" fill="currentColor"'+(s==='up'?'':' opacity=".6"')+'/>';
         var svg = '<svg viewBox="0 0 64 64" aria-hidden="true" focusable="false"><g transform="translate(0,-1.5)">'
@@ -470,7 +474,7 @@
         return '<button type="button" class="lan-port '+cls+(n===_lanSel?' sel':'')+'" data-port="'+n+'"'
             + ' aria-expanded="'+(n===_lanSel)+'" aria-controls="lan-detail" aria-label="'+attr+'. Show details" title="'+attr+'">'
             + '<span class="lan-port-tile">'+svg+'</span>'
-            + '<span class="lan-port-speed">'+speed+'</span></button>';
+            + '<span class="lan-port-speed'+(off?' off':'')+'">'+speed+'</span></button>';
     }
 
     // Turn the cumulative counters from this poll into per-second rates against the previous poll.
@@ -532,6 +536,19 @@
             .then(function(r){return r.json();})
             .then(function(d){ _lanData = d; lanTrack(d); renderLan(); })
             .catch(function(){ _lanData = null; _lanRate = []; _lanPrev = []; renderLan(); });
+    }
+
+    // Saved on/off state of each port: the same lan_status read the LAN page does. Read only: this page never calls
+    // lan_confirm, so it cannot cancel a pending revert. On any failure the last known state stays.
+    function fetchLanPwr(){
+        fetch('/cgi-bin/lme.cgi?action=lan_status', {cache:'no-store'})
+            .then(function(r){return r.json();})
+            .then(function(d){
+                if(!d || d.error) return;
+                for(var i=0;i<4;i++){ var v = d['port'+(i+1)+'_pwr']; _lanPwr[i] = v==='disabled' ? false : v==='enabled' ? true : null; }
+                if(_lanData) renderLan();     // before the first link sample the tiles are still skeletons
+            })
+            .catch(function(){});
     }
 
     // Tiles are rebuilt by the poll, so listen on the document rather than on each button.
@@ -703,6 +720,7 @@
     var POLLS = [
         { fn: fetchDynamic,      ms: 5000,  cards: ['system', 'network'] },
         { fn: fetchLanLink,      ms: 5000,  cards: ['lan'] },
+        { fn: fetchLanPwr,       ms: 30000, cards: ['lan'] },   // saved on/off state of each port (lan_status), for the "(disabled)" label
         { fn: fetchWlan,         ms: 10000, cards: ['wlan'] },
         { fn: fetchPon,          ms: 30000, cards: ['pon'] },
         { fn: fetchWanProfiles,  ms: 15000, cards: ['wan'] },
