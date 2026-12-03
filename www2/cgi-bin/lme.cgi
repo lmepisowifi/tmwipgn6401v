@@ -1080,9 +1080,12 @@ EOF
         MEM_TOTAL_MB=$((MEM_TOTAL_KB / 1024))
         MEM_USED_MB=$((MEM_USED_KB  / 1024))
         MEM_PCT=$((MEM_USED_KB * 100 / MEM_TOTAL_KB))
-        CT_COUNT=; CT_MAX=
-        [ -r /proc/sys/net/netfilter/nf_conntrack_count ] && read -r CT_COUNT < /proc/sys/net/netfilter/nf_conntrack_count
-        [ -r /proc/sys/net/netfilter/nf_conntrack_max ]   && read -r CT_MAX   < /proc/sys/net/netfilter/nf_conntrack_max
+        # cat, not `read`: a shell's `read` takes one byte per call, and a sysctl file answers a read at
+        # offset 1 with end-of-file, so `read` returned only the first digit ("262144" came back as "2").
+        CT_COUNT=$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null)
+        CT_MAX=$(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null)
+        case "$CT_COUNT" in *[!0-9]*) CT_COUNT= ;; esac
+        case "$CT_MAX" in *[!0-9]*|0) CT_MAX= ;; esac
         [ -z "$CT_COUNT" ] && CT_COUNT=0
         [ -z "$CT_MAX"   ] && CT_MAX=1
         CT_PCT=$((CT_COUNT * 100 / CT_MAX))
