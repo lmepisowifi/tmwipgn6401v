@@ -29,26 +29,31 @@
         .status-pill.coins-only { background:var(--lme-tint-2, rgba(255,255,255,.08)); color:var(--text-secondary); }
 
         /* Phone-first card list (issue #30; the user's mockup): one block per session instead of a 7-column table whose Status, Coins and actions
-           were off-screen on a 390 px phone. Colours come from the shared --* theme variables, so light and dark both work. Tap targets are 44 px. */
+           were off-screen on a 390 px phone. Colours come from the shared --* theme variables, so light and dark both work. The "..." buttons are 32 px to look at; their tap area is 44 px (issue #33). */
         .sess-search { margin-bottom:12px; }
         .sess-search .form-control { min-height:44px; }
-        /* style.css gives every .card-header height:38px and padding 10px 14px !important: fine for a text title, but this header holds two 44 px controls, so it
-           must size to its content (height:auto) with its own, smaller, vertical padding */
-        .sess-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; height:auto !important; min-height:44px; padding:6px 14px !important; }
-        .sess-title { display:flex; align-items:center; gap:8px; font-size:15px; font-weight:600; }
+        /* style.css gives every .card-header height:38px and padding 10px 14px !important: fine for a text title, but this header holds a 44 px select, so it must size to
+           its content (height:auto) with its own, smaller, vertical padding. The title takes the size and weight of every other card title (13px, 600) from .card-header
+           (issue #33). No wrapping: the filter never moves to its own row. */
+        .sess-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:nowrap; height:auto !important; min-height:38px; padding:3px 14px 2px !important; }
+        .sess-title { display:flex; align-items:center; gap:8px; flex:1 1 auto; min-width:0; }
+        .sess-title-text { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }   /* if the title is ever too long it is cut; the filter never moves to its own row */
         .sess-round {
-            flex:none; width:44px; height:44px; padding:0; border-radius:50%; border:1px solid var(--border-color); background:transparent;
-            color:var(--text-primary); display:inline-flex; align-items:center; justify-content:center; font-size:20px; line-height:1; cursor:pointer;
+            position:relative; flex:none; width:32px; height:32px; padding:0; border-radius:50%; border:1px solid var(--border-color); background:transparent;
+            color:var(--text-primary); display:inline-flex; align-items:center; justify-content:center; font-size:18px; line-height:1; cursor:pointer;
         }
+        .sess-round::after { content:""; position:absolute; top:-7px; right:-7px; bottom:-7px; left:-7px; }   /* the button is 32 px to look at, its tap area is still 44 px (-7px: the 1px border is outside the padding box this is measured from) */
         .sess-round:hover { background:var(--bg-surface-hover); }
         .sess-round:focus-visible, .sess-menu-item:focus-visible { outline:2px solid var(--focus-ring-color, var(--accent-color, #fff)); outline-offset:2px; }
-        .sess-filter { display:flex; align-items:center; gap:6px; font-size:13px; margin:0; font-weight:400; }
-        .sess-filter select { min-height:44px; width:auto; max-width:55vw; }
+        .sess-filter { flex:none; display:flex; align-items:center; gap:6px; font-size:13px; margin:0; font-weight:400; white-space:nowrap; }
+        /* style.css gives every .form-select padding:0 10px !important, which removes the room Bootstrap keeps for the arrow, so the text ran into it: 30px on the right restores it */
+        .sess-filter select { min-height:44px; width:auto; max-width:55vw; padding:0 30px 0 10px !important; }
+        @media (max-width:480px) { .sess-filter-lbl { display:none; } }   /* a phone has no room for "Filter By:" next to the title; the select still shows the chosen filter and keeps its aria-label */
         .sess-card { display:flex; align-items:center; gap:12px; padding:12px 14px; border-bottom:1px solid var(--border-color); }
         .sess-card:last-child { border-bottom:none; }
         .sess-card[hidden], .sess-menu[hidden] { display:none; }   /* bootstrap.min.css already has [hidden]{display:none!important}; this keeps the filter and the menu working even if that rule is not loaded */
         .sc-info { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; font-size:14px; line-height:1.55; }
-        .sc-info code { font-size:13px; }          /* 17 characters must fit the info column at 360 px next to the pill and the 44 px button */
+        .sc-info code { font-size:13px; }          /* 17 characters must fit the info column at 360 px next to the pill and the 32 px button */
         .sc-v { white-space:nowrap; }              /* a value (a MAC, 6d 18h 51m, 2.3 GB) is never broken in the middle; the line wraps before it instead */
         .sc-lbl, .sc-ip { color:var(--text-secondary); }
         .sc-ip { font-size:11px; line-height:1.3; }
@@ -65,7 +70,7 @@
         }
         .sess-menu-item:hover { background:var(--bg-surface-hover); }
         .sess-menu-item.danger { color:var(--lme-danger, #dc3545); }
-        @media (max-width:400px) {                 /* the user's phone is about 360 px wide: give the text column every pixel that is not a 44 px target */
+        @media (max-width:400px) {                 /* the user's phone is about 360 px wide: give the text column every pixel that is not the pill and the button */
             .sess-card { padding:10px; gap:6px; }
             .sc-side { gap:6px; }
             .sc-info { font-size:13px; }
@@ -97,11 +102,11 @@
     <div class="card">
         <div class="card-header sess-head">
             <div class="sess-title">
-                <span>Sessions<span id="session-count"></span></span>
+                <span class="sess-title-text">Sessions<span id="session-count"></span></span>
                 <button type="button" class="sess-round" id="hdr-menu-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="sess-menu"
                         aria-label="Sessions actions" onclick="toggleMenu('header', this)">&hellip;</button>
             </div>
-            <label class="sess-filter">Filter By:
+            <label class="sess-filter"><span class="sess-filter-lbl">Filter By:</span>
                 <select id="sess-filter" class="form-select form-select-sm" aria-label="Filter sessions" onchange="applyView()">
                     <option value="all">All</option><option value="active">Active</option><option value="paused">Paused</option><option value="coins">Coins only</option>
                 </select>
