@@ -32,8 +32,8 @@
            were off-screen on a 390 px phone. Colours come from the shared --* theme variables, so light and dark both work. The "..." buttons are 32 px to look at; their tap area is 44 px (issue #33). */
         .sess-search { margin-bottom:12px; }
         .sess-search .form-control { min-height:44px; }
-        /* style.css gives every .card-header height:38px and padding 10px 14px !important: fine for a text title, but this header holds a 44 px select, so it must size to
-           its content (height:auto) with its own, smaller, vertical padding. The title takes the size and weight of every other card title (13px, 600) from .card-header
+        /* style.css gives every .card-header height:38px and padding 10px 14px !important: fine for a text title, but this header holds a 32 px select and a 32 px "..." button, so it sizes to
+           its content (height:auto, at least 38 px) with its own, smaller, vertical padding. The title takes the size and weight of every other card title (13px, 600) from .card-header
            (issue #33). No wrapping: the filter never moves to its own row. */
         .sess-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:nowrap; height:auto !important; min-height:38px; padding:3px 14px 2px !important; }
         .sess-title { display:flex; align-items:center; gap:8px; flex:1 1 auto; min-width:0; }
@@ -47,7 +47,9 @@
         .sess-round:focus-visible, .sess-menu-item:focus-visible { outline:2px solid var(--focus-ring-color, var(--accent-color, #fff)); outline-offset:2px; }
         .sess-filter { flex:none; display:flex; align-items:center; gap:6px; font-size:13px; margin:0; font-weight:400; white-space:nowrap; }
         /* style.css gives every .form-select padding:0 10px !important, which removes the room Bootstrap keeps for the arrow, so the text ran into it: 30px on the right restores it */
-        .sess-filter select { min-height:44px; width:auto; max-width:55vw; padding:0 30px 0 10px !important; }
+        /* 32 px high like the "..." button, so the header is 38 px like every other card header (user decision 2026-12-03 19:51: shrink it to match). style.css gives .form-select
+           height:34px !important, which would make the header 40 px, so this needs !important too. */
+        .sess-filter select { height:32px !important; min-height:0; width:auto; max-width:55vw; padding:0 30px 0 10px !important; }
         @media (max-width:480px) { .sess-filter-lbl { display:none; } }   /* a phone has no room for "Filter By:" next to the title; the select still shows the chosen filter and keeps its aria-label */
         .sess-card { display:flex; align-items:center; gap:12px; padding:12px 14px; border-bottom:1px solid var(--border-color); }
         .sess-card:last-child { border-bottom:none; }
