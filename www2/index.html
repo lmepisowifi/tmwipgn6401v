@@ -61,12 +61,12 @@
         .lan-port.port-unknown { color: var(--lme-warn, #ffb74d); }
         .lan-port-skel { display: block; width: 100%; aspect-ratio: 1 / 1; border-radius: 9px; }
         /* click-to-expand detail under the tiles */
-        .lan-detail { margin-top: 14px; padding: 12px 16px; border-radius: 8px; background: var(--lme-tint-1, rgba(255,255,255,.04)); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 24px; }
+        .lan-detail { margin-top: 14px; padding: 12px 16px; border-radius: 8px; background: var(--lme-tint-1, rgba(255,255,255,.04)); display: flex; flex-wrap: nowrap; justify-content: space-between; align-items: center; gap: 10px 12px; }
         .lan-detail[hidden] { display: none; }
         .lan-detail-rows { font-size: 13px; line-height: 1.75; min-width: 0; }
         .lan-detail-rows .k { color: var(--text-secondary); margin-right: 6px; }
         .lan-detail-rows .mono { font-family: monospace; word-break: break-all; }
-        .lan-detail-rates { display: flex; flex-direction: column; gap: 2px; font-size: 18px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .lan-detail-rates { display: flex; flex-direction: column; flex: none; gap: 2px; font-size: 13px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
         .lan-detail-rates .dir { color: var(--text-secondary); font-weight: 400; margin-right: 4px; }
         @keyframes port-pulse { 0%,100%{opacity:1} 50%{opacity:.35} }
         .wan-status-badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; }
