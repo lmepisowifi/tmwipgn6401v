@@ -677,14 +677,50 @@
     }
 
     // ── Polling map — which fetchers run and how often ────────────────────────
+    // Every poll is a shell CGI running on a small MIPS CPU, so a poll that isn't
+    // needed is CPU saved on the router.  Two rules keep the dashboard cheap:
+    //   * `cards` lists the dashboard cards a fetcher feeds; it only runs while at
+    //     least one of them is actually on the page (cards hidden in the layout, or
+    //     the Hotspot card when the module is uninstalled, are never built).
+    //   * nothing polls while the tab is hidden; coming back refreshes once, then
+    //     the schedule resumes.
+    // PON optics change slowly, so they poll every 30 s; WAN profile status every 15 s.
     var POLLS = [
-        { fn: fetchDynamic,      ms: 5000  },
-        { fn: fetchLanLink,      ms: 5000  },
-        { fn: fetchWlan,         ms: 10000 },
-        { fn: fetchPon,          ms: 10000 },
-        { fn: fetchWanProfiles,  ms: 10000 },
-        { fn: fetchHotspotStats, ms: 15000 }
+        { fn: fetchDynamic,      ms: 5000,  cards: ['system', 'network'] },
+        { fn: fetchLanLink,      ms: 5000,  cards: ['lan'] },
+        { fn: fetchWlan,         ms: 10000, cards: ['wlan'] },
+        { fn: fetchPon,          ms: 30000, cards: ['pon'] },
+        { fn: fetchWanProfiles,  ms: 15000, cards: ['wan'] },
+        { fn: fetchHotspotStats, ms: 15000, cards: ['hotspot'] }
     ];
+    var _pollIDs = [];
+
+    function _cardShown(id) {
+        var grid = document.getElementById('dash-grid');
+        return !!(grid && grid.querySelector('[data-card="' + id + '"]'));
+    }
+    function _pollWanted(p) { return p.cards.some(_cardShown); }
+    function _pollTick(p)   { if (!document.hidden && _pollWanted(p)) p.fn(); }
+
+    function stopPolls() {
+        _pollIDs.forEach(function(id){ clearInterval(id); });
+        _pollIDs = [];
+    }
+    function startPolls() {
+        stopPolls();   // idempotent: never two schedules at once
+        POLLS.forEach(function(p){
+            _pollIDs.push(setInterval(function(){ _pollTick(p); }, p.ms));
+        });
+    }
+
+    document.addEventListener('visibilitychange', function(){
+        if (document.hidden) { stopPolls(); return; }
+        // Back on screen: the LAN rate needs two close samples, so drop the stale one,
+        // refresh everything once, then resume the schedule.
+        _lanPrev = [];
+        POLLS.forEach(function(p){ if (_pollWanted(p)) p.fn(); });
+        startPolls();
+    });
 
     // ── Boot ──────────────────────────────────────────────────────────────────
     window.addEventListener('DOMContentLoaded', function(){
@@ -713,17 +749,11 @@
                 _layout = _defaultLayout();
             }
             buildGrid();
-            fetchStatic();
-            fetchDynamic();
-            fetchLanLink();
-            fetchWlan();
-            fetchPon();
-            fetchWanProfiles();
-            if (_hotspotInstalled) fetchHotspotStats();
-            POLLS.forEach(function(p){
-                if (p.fn === fetchHotspotStats && !_hotspotInstalled) return;
-                setInterval(p.fn, p.ms);
-            });
+            // First paint: one fetch for every card that is on the page (even if the tab
+            // was opened in the background), then the schedule — only while visible.
+            if (_cardShown('system') || _cardShown('network')) fetchStatic();
+            POLLS.forEach(function(p){ if (_pollWanted(p)) p.fn(); });
+            if (!document.hidden) startPolls();
         });
     });
     </script>

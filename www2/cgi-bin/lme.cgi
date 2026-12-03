@@ -50,6 +50,20 @@ _SESS_TMP=$(mktemp /tmp/sessions/.tmp.XXXXXX)
 echo "$NOW" > "$_SESS_TMP"
 busybox mv "$_SESS_TMP" "$SESSION_FILE"
 
+# ---- Fork-free helpers (this CGI runs on a small MIPS CPU; every fork/exec counts) ----
+# qs_has: does the query string contain $1?  The ~35 dispatch tests below used to be
+# `echo "$QUERY_STRING" | busybox grep -q "action=..."` -- a subshell plus a grep exec each,
+# and the actions the dashboard polls every few seconds sit 15-21 tests deep, so the
+# dispatch alone cost more processes than the handler.  Same substring semantics, zero forks.
+qs_has() {
+    case "$QUERY_STRING" in
+        *"$1"*) return 0 ;;
+    esac
+    return 1
+}
+# _trim: strip leading/trailing spaces from $1 into $_T (replaces `sed 's/^ *//;s/ *$//'`).
+_trim() { _T=${1#"${1%%[! ]*}"}; _T=${_T%"${_T##*[! ]}"}; }
+
 # ---- LAN helper ----
 LAN_SH=/lmepisowifi/www2/sh/lan.sh
 
@@ -413,7 +427,7 @@ ss_finish() {
 if [ "$REQUEST_METHOD" = "GET" ]; then
 
     # --- action=confirm: client acknowledged, cancel the WLAN revert ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=confirm"; then
+    if qs_has "action=confirm"; then
         rm -f "$REVERT_PENDING" "$REVERT_ROLLBACK" "$REVERT_ROLLBACK_CH" "$REVERT_ROLLBACK_BAND" "$REVERT_ROLLBACK_DIS" "$REVERT_ROLLBACK_CW" "$REVERT_ROLLBACK_CB" "$REVERT_ROLLBACK_TP" "$REVERT_START"
         printf "Status: 200 OK\r\n"
         printf "Content-Type: text/plain\r\n\r\n"
@@ -422,7 +436,7 @@ if [ "$REQUEST_METHOD" = "GET" ]; then
     fi
 
     # --- action=status: return WLAN status as JSON ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=status"; then
+    if qs_has "action=status"; then
         CURRENT_SSID=$(get_ssid)
         CURRENT_CHANNEL=$(get_channel)
         CURRENT_DISABLED=$(get_disabled)
@@ -454,7 +468,7 @@ if [ "$REQUEST_METHOD" = "GET" ]; then
     fi
 
     # --- action=lan_confirm: client acknowledged, cancel the LAN revert ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=lan_confirm"; then
+    if qs_has "action=lan_confirm"; then
         rm -f "$LAN_REVERT_PENDING" "$LAN_REVERT_PORT" "$LAN_REVERT_POWER" "$LAN_REVERT_SPEED" "$LAN_REVERT_START"
         printf "Status: 200 OK\r\n"
         printf "Content-Type: text/plain\r\n\r\n"
@@ -463,7 +477,7 @@ if [ "$REQUEST_METHOD" = "GET" ]; then
     fi
 
     # --- action=lan_status: return LAN port status as JSON ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=lan_status"; then
+    if qs_has "action=lan_status"; then
         RAW=$(sh "$LAN_SH" status 2>&1)
 
         P1_PWR=$(echo "$RAW" | busybox sed -n 's/.*PORT1_PWR="\([^"]*\)".*/\1/p')
@@ -504,7 +518,7 @@ if [ "$REQUEST_METHOD" = "GET" ]; then
 
 
     # --- action=system_status: return HW serial, MAC, PON mode and auto flag ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=system_status"; then
+    if qs_has "action=system_status"; then
         HW_SERIAL=$(mib get HW_SERIAL_NO 2>/dev/null \
             | busybox grep "=" \
             | busybox cut -d'=' -f2- \
@@ -539,7 +553,7 @@ if [ "$REQUEST_METHOD" = "GET" ]; then
     fi
 
     # --- action=timezone_status: return current /etc/TZ value ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=timezone_status"; then
+    if qs_has "action=timezone_status"; then
         CUR_TZ=""
         [ -f /etc/TZ ] && CUR_TZ=$(busybox cat /etc/TZ | busybox tr -d '\r\n')
         [ -z "$CUR_TZ" ] && CUR_TZ="UTC0"
@@ -552,7 +566,7 @@ if [ "$REQUEST_METHOD" = "GET" ]; then
 
     # --- action=account_status: return current admin (superuser) username, plus
     #     whether the admin password is still the factory default ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=account_status"; then
+    if qs_has "action=account_status"; then
         SUSER=$(mib get SUSER_NAME 2>/dev/null \
             | busybox grep "^SUSER_NAME[[:space:]]*=" \
             | busybox cut -d'=' -f2- \
@@ -617,7 +631,7 @@ if [ "$REQUEST_METHOD" = "GET" ]; then
     fi
 
     # --- action=lan_ip_status: return current LAN IP and subnet mask ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=lan_ip_status"; then
+    if qs_has "action=lan_ip_status"; then
         LAN_IP=$(mib get LAN_IP_ADDR 2>/dev/null \
             | busybox grep "=" \
             | busybox cut -d'=' -f2- \
@@ -635,7 +649,7 @@ if [ "$REQUEST_METHOD" = "GET" ]; then
     fi
 
     # --- action=dhcp_status: return current DHCP server settings as JSON ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=dhcp_status"; then
+    if qs_has "action=dhcp_status"; then
         DHCP_MODE_VAL=$(mib get DHCP_MODE 2>/dev/null \
             | busybox grep "=" | busybox cut -d'=' -f2- | busybox tr -d '\r\n' | busybox sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
         DHCP_POOL_START=$(mib get LAN_DHCP_POOL_START 2>/dev/null \
@@ -708,7 +722,7 @@ if [ "$REQUEST_METHOD" = "GET" ]; then
     fi
 
     # --- action=dhcp_confirm: client acknowledged, cancel the DHCP enable/disable revert ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=dhcp_confirm"; then
+    if qs_has "action=dhcp_confirm"; then
         rm -f "$DHCP_REVERT_PENDING" "$DHCP_REVERT_MODE" "$DHCP_REVERT_START" "$DHCP_REVERT_RELAY"
         printf "Status: 200 OK\r\n"
         printf "Content-Type: text/plain\r\n\r\n"
@@ -717,7 +731,7 @@ if [ "$REQUEST_METHOD" = "GET" ]; then
     fi
 
     # --- action=gpon_status: return GPON SN, LOID, LOID password, PLOAM password ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=gpon_status"; then
+    if qs_has "action=gpon_status"; then
         G_SN=$(mib get GPON_SN 2>/dev/null \
             | busybox grep "=" \
             | busybox cut -d'=' -f2- \
@@ -756,7 +770,7 @@ if [ "$REQUEST_METHOD" = "GET" ]; then
     fi
 
     # --- action=omci_cfg_get: current values of the editable OMCI MIB settings ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=omci_cfg_get"; then
+    if qs_has "action=omci_cfg_get"; then
         _omci_mib() {
             mib get "$1" 2>/dev/null \
                 | busybox grep "=" \
@@ -823,7 +837,7 @@ EOF_OMCI_FIELDS
 
     # --- action=omci_info: read-only OMCI information (omci_app state, ONU state,
     #     OLT-G / ONT-G / ONT2-G / software-image MEs, OMCI launch config) ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=omci_info"; then
+    if qs_has "action=omci_info"; then
         # Same trimmed "mib get" parse used everywhere else in this file
         _omci_mib() {
             mib get "$1" 2>/dev/null \
@@ -911,7 +925,7 @@ EOF_OMCI_FIELDS
     fi
 
     # --- action=epon_status: return EPON LOID, LOID password and the LLID/MAC table ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=epon_status"; then
+    if qs_has "action=epon_status"; then
         E_LOID=$(mib get LOID 2>/dev/null \
             | busybox grep "=" \
             | busybox cut -d'=' -f2- \
@@ -974,7 +988,7 @@ EOF_OMCI_FIELDS
     fi
 
     # --- action=static: static system info (hostname, firmware, kernel, GPON, MAC, HW S/N) ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=static"; then
+    if qs_has "action=static"; then
         SW_ACTIVE=$(nv getenv sw_active 2>/dev/null \
             | busybox cut -d'=' -f2 \
             | busybox tr -d '\r\n')
@@ -1008,30 +1022,41 @@ EOF_OMCI_FIELDS
     fi
 
     # --- action=dynamic: live system stats (date, uptime, load, RAM) ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=dynamic"; then
-        DATE_STR=$(busybox date 2>/dev/null | busybox tr -d '\r\n')
+    if qs_has "action=dynamic"; then
+        # Polled every 5s by the dashboard, so only date, uptime, free and df are executed;
+        # everything else is parsed with shell builtins (this used to spawn ~25 processes).
+        DATE_STR=$(busybox date 2>/dev/null)
         UPTIME_RAW=$(busybox uptime 2>/dev/null)
-        UPTIME_STR=$(echo "$UPTIME_RAW" \
-            | busybox sed 's/.*up \([^,]*\).*/\1/' \
-            | busybox sed 's/^ *//;s/ *$//')
-        LOAD_STR=$(echo "$UPTIME_RAW" \
-            | busybox sed 's/.*load average: //' \
-            | busybox tr -d '\r\n')
-        LOAD1=$(echo  "$LOAD_STR" | busybox cut -d',' -f1 | busybox sed 's/ //g')
-        LOAD5=$(echo  "$LOAD_STR" | busybox cut -d',' -f2 | busybox sed 's/ //g')
-        LOAD15=$(echo "$LOAD_STR" | busybox cut -d',' -f3 | busybox sed 's/ //g')
+        case "$UPTIME_RAW" in
+            *"up "*) _u=${UPTIME_RAW##*up }; _u=${_u%%,*} ;;
+            *)       _u=$UPTIME_RAW ;;
+        esac
+        _trim "$_u"; UPTIME_STR=$_T
+        LOAD_STR=${UPTIME_RAW##*load average: }
+        _trim "${LOAD_STR%%,*}"; LOAD1=$_T
+        _r=${LOAD_STR#*,}; _trim "${_r%%,*}"; LOAD5=$_T
+        _r=${_r#*,};       _trim "${_r%%,*}"; LOAD15=$_T
         FREE_OUT=$(busybox free 2>/dev/null)
-        MEM_TOTAL_KB=$(echo "$FREE_OUT" | busybox awk '/^Mem:/{print $2}')
-        MEM_USED_KB=$(echo "$FREE_OUT" | busybox awk '/^Mem:/{print $2 - $7}')
+        MEM_TOTAL_KB=; MEM_USED_KB=
+        while read -r _l _t _u _f _sh _bc _av _rest; do
+            if [ "$_l" = "Mem:" ]; then
+                case "$_t" in ''|*[!0-9]*) break ;; esac
+                case "$_av" in ''|*[!0-9]*) _av=0 ;; esac
+                MEM_TOTAL_KB=$_t
+                MEM_USED_KB=$((_t - _av))
+                break
+            fi
+        done <<EOF
+$FREE_OUT
+EOF
         [ -z "$MEM_TOTAL_KB" ] && MEM_TOTAL_KB=1
         [ -z "$MEM_USED_KB"  ] && MEM_USED_KB=0
         MEM_TOTAL_MB=$((MEM_TOTAL_KB / 1024))
         MEM_USED_MB=$((MEM_USED_KB  / 1024))
         MEM_PCT=$((MEM_USED_KB * 100 / MEM_TOTAL_KB))
-        CT_COUNT=$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null \
-            | busybox tr -d '\r\n')
-        CT_MAX=$(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null \
-            | busybox tr -d '\r\n')
+        CT_COUNT=; CT_MAX=
+        [ -r /proc/sys/net/netfilter/nf_conntrack_count ] && read -r CT_COUNT < /proc/sys/net/netfilter/nf_conntrack_count
+        [ -r /proc/sys/net/netfilter/nf_conntrack_max ]   && read -r CT_MAX   < /proc/sys/net/netfilter/nf_conntrack_max
         [ -z "$CT_COUNT" ] && CT_COUNT=0
         [ -z "$CT_MAX"   ] && CT_MAX=1
         CT_PCT=$((CT_COUNT * 100 / CT_MAX))
@@ -1070,10 +1095,17 @@ EOF_OMCI_FIELDS
         fi
         printf '%s %s %s %s %s %s %s %s\n' "$U2" "$N2" "$S2" "$I2" "$W2" "$IR2" "$SI2" "$ST2" > "$_CPU_PREV" 2>/dev/null
         # --- Storage usage for the /lmepisowifi mount ---
-        DISK_LINE=$(busybox df -k /lmepisowifi 2>/dev/null | busybox awk 'NR==2{print $2" "$3" "$4}')
-        DISK_TOTAL_KB=$(echo "$DISK_LINE" | busybox cut -d' ' -f1)
-        DISK_USED_KB=$(echo  "$DISK_LINE" | busybox cut -d' ' -f2)
-        DISK_AVAIL_KB=$(echo "$DISK_LINE" | busybox cut -d' ' -f3)
+        DISK_TOTAL_KB=; DISK_USED_KB=; DISK_AVAIL_KB=
+        DISK_OUT=$(busybox df -k /lmepisowifi 2>/dev/null)
+        {
+            read -r _dh
+            read -r _dfs DISK_TOTAL_KB DISK_USED_KB DISK_AVAIL_KB _dr
+        } <<EOF
+$DISK_OUT
+EOF
+        case "$DISK_TOTAL_KB" in *[!0-9]*) DISK_TOTAL_KB= ;; esac
+        case "$DISK_USED_KB"  in *[!0-9]*) DISK_USED_KB=  ;; esac
+        case "$DISK_AVAIL_KB" in *[!0-9]*) DISK_AVAIL_KB= ;; esac
         [ -z "$DISK_TOTAL_KB" ] && DISK_TOTAL_KB=1
         [ -z "$DISK_USED_KB"  ] && DISK_USED_KB=0
         [ -z "$DISK_AVAIL_KB" ] && DISK_AVAIL_KB=0
@@ -1092,7 +1124,7 @@ EOF_OMCI_FIELDS
     fi
 
     # --- action=sitesurvey_load: read existing /proc SS_Result, no scan trigger ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=sitesurvey_load"; then
+    if qs_has "action=sitesurvey_load"; then
         IFACE=$(echo "$QUERY_STRING" | busybox sed -n 's/.*iface=\([^&]*\).*/\1/p' | busybox tr -d '\r\n')
         case "$IFACE" in
             wlan0|wlan1) ;;
@@ -1117,7 +1149,7 @@ EOF_OMCI_FIELDS
     fi
 
     # --- action=sitesurvey_scan: trigger querysitesurvey, poll until ready, parse ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=sitesurvey_scan"; then
+    if qs_has "action=sitesurvey_scan"; then
         IFACE=$(echo "$QUERY_STRING" | busybox sed -n 's/.*iface=\([^&]*\).*/\1/p' | busybox tr -d '\r\n')
         case "$IFACE" in
             wlan0|wlan1) ;;
@@ -1144,7 +1176,7 @@ EOF_OMCI_FIELDS
     fi
 
     # --- action=pon_transceiver: return PON transceiver diagnostics as JSON ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=pon_transceiver"; then
+    if qs_has "action=pon_transceiver"; then
         BIAS=$(diag pon get transceiver bias-current 2>/dev/null \
             | busybox grep "Bias Current:" \
             | busybox sed 's/.*Bias Current:[[:space:]]*//' \
@@ -1188,45 +1220,48 @@ EOF_OMCI_FIELDS
     # Returns speed/duplex/status for all 4 LAN ports as reported by the switch.
     # Port 0 = LAN 1 (eth0.2), Port 1 = LAN 2 (eth0.3),
     # Port 2 = LAN 3 (eth0.4), Port 3 = LAN 4 (eth0.5).
-    if echo "$QUERY_STRING" | busybox grep -q "action=lan_link_status"; then
-        RAW0=$(diag port get status port 0 2>/dev/null)
-        RAW1=$(diag port get status port 1 2>/dev/null)
-        RAW2=$(diag port get status port 2 2>/dev/null)
-        RAW3=$(diag port get status port 3 2>/dev/null)
-
-        # Each diag call returns a block like:
-        #   Port Status Speed    Duplex TX_FC RX_FC
-        #   ---- ------ -----    ------ ----- -----
-        #   0    Down   10M      Half   En    En
-        # The data line begins with the port index digit.
-        P0_STATUS=$(echo "$RAW0" | busybox awk '/^[[:space:]]*0[[:space:]]/{print $2; exit}' | busybox tr -d '\r\n')
-        P0_SPEED=$( echo "$RAW0" | busybox awk '/^[[:space:]]*0[[:space:]]/{print $3; exit}' | busybox tr -d '\r\n')
-        P0_DUPLEX=$(echo "$RAW0" | busybox awk '/^[[:space:]]*0[[:space:]]/{print $4; exit}' | busybox tr -d '\r\n')
-
-        P1_STATUS=$(echo "$RAW1" | busybox awk '/^[[:space:]]*1[[:space:]]/{print $2; exit}' | busybox tr -d '\r\n')
-        P1_SPEED=$( echo "$RAW1" | busybox awk '/^[[:space:]]*1[[:space:]]/{print $3; exit}' | busybox tr -d '\r\n')
-        P1_DUPLEX=$(echo "$RAW1" | busybox awk '/^[[:space:]]*1[[:space:]]/{print $4; exit}' | busybox tr -d '\r\n')
-
-        P2_STATUS=$(echo "$RAW2" | busybox awk '/^[[:space:]]*2[[:space:]]/{print $2; exit}' | busybox tr -d '\r\n')
-        P2_SPEED=$( echo "$RAW2" | busybox awk '/^[[:space:]]*2[[:space:]]/{print $3; exit}' | busybox tr -d '\r\n')
-        P2_DUPLEX=$(echo "$RAW2" | busybox awk '/^[[:space:]]*2[[:space:]]/{print $4; exit}' | busybox tr -d '\r\n')
-
-        P3_STATUS=$(echo "$RAW3" | busybox awk '/^[[:space:]]*3[[:space:]]/{print $2; exit}' | busybox tr -d '\r\n')
-        P3_SPEED=$( echo "$RAW3" | busybox awk '/^[[:space:]]*3[[:space:]]/{print $3; exit}' | busybox tr -d '\r\n')
-        P3_DUPLEX=$(echo "$RAW3" | busybox awk '/^[[:space:]]*3[[:space:]]/{print $4; exit}' | busybox tr -d '\r\n')
+    if qs_has "action=lan_link_status"; then
+        # Polled every 5s.  Each `diag` reply is now parsed with shell builtins (it used to take
+        # 3 awk + 3 tr per port, plus 5 more awk for the byte counters); only the 4 diag calls remain.
+        _CR=$(printf '\r')
+        # Data line of a `diag port get status port N` reply: "N  status  speed  duplex ...".
+        # $1 = port index, $2 = raw reply; sets _S _SP _DU.
+        lan_port_parse() {
+            _S=; _SP=; _DU=
+            while read -r _pa _pb _pc _pd _prest; do
+                if [ "$_pa" = "$1" ]; then
+                    _S=${_pb%"$_CR"}; _SP=${_pc%"$_CR"}; _DU=${_pd%"$_CR"}
+                    break
+                fi
+            done <<EOF
+$2
+EOF
+        }
+        lan_port_parse 0 "$(diag port get status port 0 2>/dev/null)"; P0_STATUS=$_S; P0_SPEED=$_SP; P0_DUPLEX=$_DU
+        lan_port_parse 1 "$(diag port get status port 1 2>/dev/null)"; P1_STATUS=$_S; P1_SPEED=$_SP; P1_DUPLEX=$_DU
+        lan_port_parse 2 "$(diag port get status port 2 2>/dev/null)"; P2_STATUS=$_S; P2_SPEED=$_SP; P2_DUPLEX=$_DU
+        lan_port_parse 3 "$(diag port get status port 3 2>/dev/null)"; P3_STATUS=$_S; P3_SPEED=$_SP; P3_DUPLEX=$_DU
 
         # Per-port extras for the dashboard's click-to-expand detail: cumulative rx/tx byte
         # counters (the page diffs successive polls to get a rate).
         # Seen from the client: rx = what the device uploads, tx = what it downloads.
-        LAN_CNT=$(busybox awk '{ i=index($0,":"); if(!i) next; n=substr($0,1,i-1); gsub(/[ \t]/,"",n); if(n ~ /^eth0\.[2-5]$/){ split(substr($0,i+1),a," "); print n, a[1], a[9] } }' /proc/net/dev 2>/dev/null)
-        lan_extra() {
-            _if="eth0.$(($1 + 2))"
-            set -- "$1" $(echo "$LAN_CNT" | busybox awk -v n="$_if" '$1==n{print $2, $3; exit}')
-            case "$2" in ''|*[!0-9]*) set -- "$1" 0 "$3" ;; esac
-            case "$3" in ''|*[!0-9]*) set -- "$1" "$2" 0 ;; esac
-            eval "L$1_RX=\"\$2\"; L$1_TX=\"\$3\""
+        # One pass over /proc/net/dev with builtins: eth0.2..5 -> L0..L3 (rx = 1st, tx = 9th field).
+        L0_RX=0; L0_TX=0; L1_RX=0; L1_TX=0; L2_RX=0; L2_TX=0; L3_RX=0; L3_TX=0
+        lan_counters() {
+            while IFS= read -r _nl; do
+                case "$_nl" in *:*) ;; *) continue ;; esac
+                _trim "${_nl%%:*}"
+                case "$_T" in
+                    eth0.2) _k=0 ;; eth0.3) _k=1 ;; eth0.4) _k=2 ;; eth0.5) _k=3 ;;
+                    *) continue ;;
+                esac
+                set -- ${_nl#*:}
+                case "$1" in ''|*[!0-9]*) _rx=0 ;; *) _rx=$1 ;; esac
+                case "$9" in ''|*[!0-9]*) _tx=0 ;; *) _tx=$9 ;; esac
+                eval "L${_k}_RX=$_rx; L${_k}_TX=$_tx"
+            done
         }
-        lan_extra 0; lan_extra 1; lan_extra 2; lan_extra 3
+        [ -r /proc/net/dev ] && lan_counters < /proc/net/dev
 
         [ -z "$P0_STATUS" ] && P0_STATUS="Unknown"
         [ -z "$P0_SPEED"  ] && P0_SPEED="-"
@@ -1252,7 +1287,7 @@ EOF_OMCI_FIELDS
     fi
 
     # --- action=reboot_sched_get: return current auto-reboot schedule as JSON ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=reboot_sched_get"; then
+    if qs_has "action=reboot_sched_get"; then
         SCHED_FILE=/lmepisowifi/reboot_sched.conf
         if [ ! -f "$SCHED_FILE" ]; then
             printf "Status: 200 OK\r\n"
@@ -1295,7 +1330,7 @@ EOF_OMCI_FIELDS
     #   find all nas* interfaces via ip -o link show, then for each:
     #   status from ip addr state field, IP/CIDR from inet line,
     #   subnet mask converted from CIDR, RX/TX bytes from ip -s link.
-    if echo "$QUERY_STRING" | busybox grep -q "action=wan_profile_status"; then
+    if qs_has "action=wan_profile_status"; then
         WAN_IFACES=$(ip -o link show 2>/dev/null \
             | busybox awk -F': ' '$2 ~ /^nas/ {print $2}')
         printf "Status: 200 OK\r\n"
@@ -1366,7 +1401,7 @@ EOF_OMCI_FIELDS
     fi
 
     # --- action=get_layout: return stored dashboard card layout as JSON ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=get_layout"; then
+    if qs_has "action=get_layout"; then
         printf "Status: 200 OK\r\n"
         printf "Content-Type: application/json\r\n\r\n"
         if [ -f "$LAYOUT_FILE" ]; then
@@ -1397,7 +1432,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
     POST_DATA=$(busybox dd bs=1 count="$__CL" 2>/dev/null)
 
     # --- action=save_layout: persist dashboard card layout to data dir ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=save_layout"; then
+    if qs_has "action=save_layout"; then
         # Body must be a JSON array (client sends raw JSON, not form-encoded)
         _LY=$(printf '%s' "$POST_DATA" | busybox tr -d '\r\n ')
         _LY_FIRST=$(printf '%s' "$_LY" | busybox cut -c1)
@@ -1417,7 +1452,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
     fi
 
     # --- action=system_settings: apply HW S/N, MAC, PON mode ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=system_settings"; then
+    if qs_has "action=system_settings"; then
         FORM_HW_SERIAL=$(echo "$POST_DATA" | busybox sed 's/&/\n/g' \
             | busybox grep '^hw_serial=' | busybox cut -d'=' -f2-)
         FORM_HW_SERIAL=$(busybox httpd -d "$FORM_HW_SERIAL" \
@@ -1560,7 +1595,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
     fi
 
     # --- action=timezone_settings: write /etc/TZ + persist across reboot ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=timezone_settings"; then
+    if qs_has "action=timezone_settings"; then
         FORM_TZ=$(echo "$POST_DATA" | busybox sed 's/&/\n/g' \
             | busybox grep '^tz=' | busybox cut -d'=' -f2-)
         FORM_TZ=$(busybox httpd -d "$FORM_TZ" | busybox tr -d '\r\n')
@@ -1631,7 +1666,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
     fi
 
     # --- action=account_settings: change admin (superuser) name / password ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=account_settings"; then
+    if qs_has "action=account_settings"; then
         # Require the current password to authorise the change
         FORM_CURPASS=$(echo "$POST_DATA" | busybox sed 's/&/\n/g' \
             | busybox grep '^cur_passwd=' | busybox cut -d'=' -f2-)
@@ -1703,7 +1738,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
     fi
 
     # --- action=lan_ip_save: apply LAN IP address and subnet mask ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=lan_ip_save"; then
+    if qs_has "action=lan_ip_save"; then
         # br0 client mode: the address comes from the upstream DHCP server, so a
         # static one must not be applied (stock boa hides this form in that mode).
         CUR_DHCP_MODE=$(mib get DHCP_MODE 2>/dev/null | busybox cut -d'=' -f2- | busybox tr -d '\r\n ')
@@ -1765,7 +1800,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
     fi
 
     # --- action=dhcp_save: apply DHCP server pool/lease/DNS settings ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=dhcp_save"; then
+    if qs_has "action=dhcp_save"; then
         FORM_POOL_START=$(echo "$POST_DATA" | busybox sed 's/&/\n/g' \
             | busybox grep '^pool_start=' | busybox cut -d'=' -f2-)
         FORM_POOL_START=$(busybox httpd -d "$FORM_POOL_START" | busybox tr -d '\r\n')
@@ -1903,7 +1938,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
     fi
 
     # --- action=dhcp_enable: enable/disable DHCP server, rolled back by a revert timer unless confirmed ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=dhcp_enable"; then
+    if qs_has "action=dhcp_enable"; then
         FORM_MODE=$(echo "$POST_DATA" \
             | busybox sed -n 's/.*mode=\([^&]*\).*/\1/p' \
             | busybox tr -d '\r\n')
@@ -1961,7 +1996,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
     #   relay_server=<ipv4>   required for mode=1 (stored in the DHCPS MIB, the same one stock uses)
     # Same safety net as dhcp_enable: the previous mode is restored after
     # DHCP_REVERT_TIMEOUT unless the page confirms it can still be reached.
-    if echo "$QUERY_STRING" | busybox grep -q "action=dhcp_mode_save"; then
+    if qs_has "action=dhcp_mode_save"; then
         FORM_MODE=$(echo "$POST_DATA" | busybox sed 's/&/\n/g' \
             | busybox grep '^mode=' | busybox cut -d'=' -f2-)
         FORM_MODE=$(busybox httpd -d "$FORM_MODE" | busybox tr -d '\r\n')
@@ -2059,7 +2094,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
     fi
 
     # --- action=gpon_settings: apply GPON SN, LOID, LOID password, PLOAM password ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=gpon_settings"; then
+    if qs_has "action=gpon_settings"; then
         FORM_SN=$(echo "$POST_DATA" | busybox sed 's/&/\n/g' \
             | busybox grep '^gpon_sn=' | busybox cut -d'=' -f2-)
         FORM_SN=$(busybox httpd -d "$FORM_SN" | busybox tr -d '\r\n' \
@@ -2165,7 +2200,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
     # first (nothing is written if any field is bad), only changed values are
     # written, then omci_app is restarted the same way gpon_settings does. A
     # change to nothing but the debug level is applied live with omcicli.
-    if echo "$QUERY_STRING" | busybox grep -q "action=omci_cfg_set"; then
+    if qs_has "action=omci_cfg_set"; then
         _omci_mib() {
             mib get "$1" 2>/dev/null \
                 | busybox grep "=" \
@@ -2308,7 +2343,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
     fi
 
     # --- action=epon_settings: apply EPON LOID, LOID password and LLID/MAC mapping ---
-    if echo "$QUERY_STRING" | busybox grep -q "action=epon_settings"; then
+    if qs_has "action=epon_settings"; then
         FORM_LOID=$(echo "$POST_DATA" | busybox sed 's/&/\n/g' \
             | busybox grep '^loid=' | busybox cut -d'=' -f2-)
         FORM_LOID=$(busybox httpd -d "$FORM_LOID" | busybox tr -d '\r\n')
@@ -2575,7 +2610,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
     # No crond required.  reboot_sched.sh runs as a persistent background process
     # started by startup.sh.  lme.cgi kills the old instance and starts a new one
     # so config changes take effect immediately without a reboot.
-    if echo "$QUERY_STRING" | busybox grep -q "action=reboot_sched_set"; then
+    if qs_has "action=reboot_sched_set"; then
         SCHED_FILE=/lmepisowifi/reboot_sched.conf
         SCHED_DAEMON=/lmepisowifi/www2/sh/reboot_sched.sh
         SCHED_PID=/tmp/reboot_sched.pid
