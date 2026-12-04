@@ -59,6 +59,8 @@ band_keys() {
             CH_KEY="CHANNEL"
             CW_KEY="WLAN_CHANNELWIDTH"
             CB_KEY="WLAN_CONTROLBAND"
+            COEX_KEY="WLAN_11NCOEXIST"
+            AUTO_COEX=0     # 5 GHz: width 3 ("Auto") is stored exactly as before
             TP_KEY="WLAN_RFPOWER_SCALE"
             AC_KEY="AUTO_CHANNEL"
             WLAN_IF="wlan0"
@@ -73,6 +75,8 @@ band_keys() {
             CH_KEY="WLAN1_CHANNEL"
             CW_KEY="WLAN1_CHANNELWIDTH"
             CB_KEY="WLAN1_CONTROLBAND"
+            COEX_KEY="WLAN1_11NCOEXIST"
+            AUTO_COEX=1     # 2.4 GHz: "Auto" = 40 MHz + 20/40 coexistence
             TP_KEY="WLAN1_RFPOWER_SCALE"
             AC_KEY="WLAN1_AUTO_CHANNEL"
             WLAN_IF="wlan1"
@@ -92,6 +96,50 @@ mib_field() {
         | busybox cut -d'=' -f2- \
         | busybox tr -d '\r\n' \
         | busybox sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+}
+
+# ── Channel width: page/API value <-> MIB ─────────────────────────────────────
+# The page and the API use 0=20 MHz, 1=40 MHz, 2=80 MHz, 3=Auto. The vendor
+# stack has no width 3: its own form handler (fmwlan.c) stores the 2.4 GHz
+# "20/40MHz" choice as CHANNELWIDTH=1 plus 11NCOEXIST=1, and setupWLan() hands
+# any width other than 0/1 to the driver as use40M=2 (80 MHz), which the
+# 2.4 GHz rtl8192cd then drops back to 40 MHz WITHOUT ever enabling
+# coexistence - i.e. a raw 3 was just a fixed 40 MHz. So on 2.4 GHz Auto is
+# stored the vendor way (1 + coexist 1) and every other width clears coexist.
+# 5 GHz is untouched. If this firmware has no 11NCOEXIST key at all, 2.4 GHz
+# falls back to storing the raw value, as before.
+
+# cw_coex_ok -> 0 when this band maps Auto onto width 1 + 11NCOEXIST
+cw_coex_ok() {
+    [ "$AUTO_COEX" = "1" ] && [ -n "$(mib_field "$COEX_KEY")" ]
+}
+
+# cw_ui_from_mib MIB_WIDTH MIB_COEXIST -> page width (3 = 2.4 GHz Auto)
+cw_ui_from_mib() {
+    if [ "$AUTO_COEX" = "1" ] && [ -n "$2" ]; then
+        # raw 3 = what older builds of this page stored for Auto
+        if [ "$1" = "3" ] || { [ "$1" = "1" ] && [ "$2" = "1" ]; }; then
+            printf '3'
+            return 0
+        fi
+    fi
+    printf '%s' "$1"
+}
+
+# cw_mib_set PAGE_WIDTH -> mib set width (+ coexist); the caller commits
+cw_mib_set() {
+    [ -n "$1" ] || return 0
+    if cw_coex_ok; then
+        if [ "$1" = "3" ]; then
+            mib set "$CW_KEY" 1
+            mib set "$COEX_KEY" 1
+        else
+            mib set "$CW_KEY" "$1"
+            mib set "$COEX_KEY" 0
+        fi
+    else
+        mib set "$CW_KEY" "$1"
+    fi
 }
 
 json_esc() {
@@ -396,8 +444,20 @@ live_apply_ap() {
             if [ "$_la_a" = "1" ]; then _la_ch=0; else _la_ch="$_la_c"; fi
             [ -n "$_la_ch" ] && wl_set "$WLAN_IF" channel "$_la_ch"
             if [ -n "$_la_w" ] && [ -n "$_la_ch" ]; then
-                wl_set "$WLAN_IF" use40M "$_la_w"
-                wl_set "$WLAN_IF" 2ndchoffset "$(wl_2ndch "$_la_w" "$_la_b" "$_la_ch")"
+                # The page's width 3 ("Auto") is not a driver value (use40M 3
+                # is 160 MHz). Mirror what setupWLan() does for the stored form:
+                # 2.4 GHz Auto = use40M 1 + coexist 1, any other 2.4 GHz width
+                # = coexist 0, 5 GHz Auto = use40M 2 (80 MHz, the vendor's
+                # "anything else" case).
+                _la_u40="$_la_w"; _la_coex=""
+                if [ "$_la_w" = "3" ]; then
+                    if cw_coex_ok; then _la_u40=1; _la_coex=1; else _la_u40=2; fi
+                elif cw_coex_ok; then
+                    _la_coex=0
+                fi
+                wl_set "$WLAN_IF" use40M "$_la_u40"
+                [ -n "$_la_coex" ] && wl_set "$WLAN_IF" coexist "$_la_coex"
+                wl_set "$WLAN_IF" 2ndchoffset "$(wl_2ndch "$_la_u40" "$_la_b" "$_la_ch")"
             fi
             wl_bounce "$WLAN_IF"
         elif [ "$LV_CH" = "1" ]; then
@@ -766,6 +826,7 @@ if [ "$REQUEST_METHOD" = "GET" ]; then
             CW=0
             dbg "WARN: $CW_KEY empty, defaulting to $CW"
         fi
+        CW=$(cw_ui_from_mib "$CW" "$(mib_field "$COEX_KEY")")
 
         CB=$(mib_field "$CB_KEY")
         if [ -z "$CB" ]; then
@@ -1064,7 +1125,8 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
         RV_WBD=$(mib_field   "${TBL_PFX}.0.wlanBand")
         RV_CH=$(mib_field    "$CH_KEY")
         RV_AC=$(mib_field    "$AC_KEY")
-        RV_CW=$(mib_field    "$CW_KEY")
+        RV_CW_RAW=$(mib_field "$CW_KEY")
+        RV_CW=$(cw_ui_from_mib "$RV_CW_RAW" "$(mib_field "$COEX_KEY")")
         RV_CB=$(mib_field    "$CB_KEY")
         RV_TP=$(mib_field    "$TP_KEY")
 
@@ -1073,8 +1135,15 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
         # case we can skip the full wlan_apply restart (which drops all
         # client associations) and poke the driver directly via iwpriv
         # instead.
+        # Older builds of this page stored the raw value 3 for 2.4 GHz Auto.
+        # Re-saving rewrites it as width 1 + coexist 1, which the driver only
+        # reads when the radio restarts, so count it as a change (one time).
+        CW_LEGACY=0
+        if [ "$RV_CW_RAW" = "3" ] && cw_coex_ok; then CW_LEGACY=1; fi
+
         CORE_FIELDS_UNCHANGED=0
         if [ "$FORM_DIS" = "$RV_DIS" ] \
+            && [ "$CW_LEGACY" = "0" ] \
             && [ "$FORM_MODE" = "$RV_MODE" ] \
             && [ "$FORM_CW" = "$RV_CW" ] \
             && [ "$FORM_CB" = "$RV_CB" ] \
@@ -1168,7 +1237,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
         elif [ "$FORM_CH" != "0" ]; then
             mib set "$CH_KEY" "$FORM_CH"
         fi
-        mib set "$CW_KEY" "$FORM_CW"
+        cw_mib_set "$FORM_CW"
         mib set "$CB_KEY" "$FORM_CB"
         mib set "$TP_KEY" "$FORM_TP"
         mib commit
@@ -1221,6 +1290,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
             if [ "$FORM_CW" != "$RV_CW" ] && { [ "$FORM_CW" = "3" ] || [ "$RV_CW" = "3" ]; }; then
                 LV_RESTART=1   # Auto width is resolved by the vendor's full setup, not a raw set_mib
             fi
+            [ "$CW_LEGACY" = "1" ] && LV_RESTART=1   # see CW_LEGACY above
             if [ "$LV_OWN" = "1" ] && [ "$LV_RESTART" = "1" ]; then
                 LV_MODE=restart
             elif { [ "$LV_OWN" = "1" ] && [ "$LV_SSID$LV_CH$LV_CW$LV_WBD" != "0000" ]; } \
@@ -1292,7 +1362,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
                 mib set "${TBL_PFX}.0.wlanBand"     "$(cat ${RV_PFX}_wband)"
                 mib set "$CH_KEY"                    "$(cat ${RV_PFX}_ch)"
                 mib set "$AC_KEY"                    "$(cat ${RV_PFX}_ac)"
-                mib set "$CW_KEY"                    "$(cat ${RV_PFX}_cw)"
+                cw_mib_set "$(cat ${RV_PFX}_cw)"
                 mib set "$CB_KEY"                    "$(cat ${RV_PFX}_cb)"
                 mib set "$TP_KEY"                    "$(cat ${RV_PFX}_tp)"
                 # Roll back the mirrored SSID on the merged partner too
