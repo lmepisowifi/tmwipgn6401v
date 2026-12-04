@@ -188,6 +188,63 @@ _nodemcu_ip_in_use() {
     $BB awk -F'|' -v ip="$ip" -v ex="$exclude" \
         '$1!=ex && $3==ip {f=1} END{exit !f}' "$NODEMCU_EXTRA_FILE"
 }
+# Same guard for MACs: true if $1 (12 hex, lowercase) already belongs to some
+# OTHER configured node than $2 (pass "0" on add). Two units sharing a MAC would
+# get two static_lease lines for one station and ambiguous ARP/PSK matching.
+_nodemcu_mac_in_use() {
+    local mac="$1" exclude="$2" n1mac
+    n1mac=$(printf '%s' "${NODEMCU_MAC:-$(read_lmehspt_var NODEMCU_MAC)}" | $BB tr 'A-F' 'a-f' | $BB tr -cd '0-9a-f')
+    [ "$exclude" != "1" ] && [ -n "$n1mac" ] && [ "$mac" = "$n1mac" ] && return 0
+    [ -f "$NODEMCU_EXTRA_FILE" ] || return 1
+    $BB awk -F'|' -v m="$mac" -v ex="$exclude" \
+        '$1!=ex && tolower($4)==m {f=1} END{exit !f}' "$NODEMCU_EXTRA_FILE"
+}
+# Next unit id. Monotonic: remembers the highest id ever handed out so deleting
+# the newest unit and adding another can no longer recycle its id (which let a
+# leftover lock/queue/pending row of the dead unit attach to the new one).
+# Call inside _lock.
+_nodemcu_next_id() {
+    local _seq _max
+    _seq=$($BB cat "$NODEMCU_IDSEQ_FILE" 2>/dev/null | $BB tr -cd '0-9')
+    _max=$($BB awk -F'|' '$1 ~ /^[0-9]+$/ && $1+0>m{m=$1+0} END{print m+0}' "$NODEMCU_EXTRA_FILE" 2>/dev/null)
+    case "$_seq" in ''|*[!0-9]*) _seq=0 ;; esac
+    case "$_max" in ''|*[!0-9]*) _max=0 ;; esac
+    [ "$_max" -gt "$_seq" ] && _seq=$_max
+    [ "$_seq" -lt 1 ] && _seq=1
+    _seq=$(( _seq + 1 ))
+    printf '%s\n' "$_seq" > "${NODEMCU_IDSEQ_FILE}.tmp" \
+        && $BB mv "${NODEMCU_IDSEQ_FILE}.tmp" "$NODEMCU_IDSEQ_FILE"
+    printf '%s' "$_seq"
+}
+# True while unit $1 still has a coin session in flight (a lock whose session
+# file exists) or unreplayed coins in a flash "pending" mirror row. Deleting it
+# then would orphan customer money: the boot replay resolves the PSK by node id.
+_nodemcu_busy() {
+    local _lf="/tmp/coin_lock_$1" _sid _f _pn
+    if [ -f "$_lf" ]; then
+        _sid=$($BB awk '{print $1; exit}' "$_lf")
+        [ -n "$_sid" ] && [ -f "/tmp/coin_sessions/$_sid" ] && return 0
+    fi
+    for _f in "$COIN_PENDING_DIR"/*; do
+        [ -f "$_f" ] || continue
+        case "$_f" in *.tmp) continue ;; esac
+        _pn=$($BB awk '{print ($5==""?1:$5); exit}' "$_f")
+        [ "$_pn" = "$1" ] && return 0
+    done
+    return 1
+}
+# Remove the per-unit runtime state of a deleted unit (lock + queue); with
+# force=1 also its pending mirror rows, which could never replay again.
+_nodemcu_purge_state() {
+    local _f _pn
+    rm -f "/tmp/coin_lock_$1" "/tmp/coin_queue_$1.txt" 2>/dev/null
+    [ "$2" = "1" ] || return 0
+    for _f in "$COIN_PENDING_DIR"/*; do
+        [ -f "$_f" ] || continue
+        _pn=$($BB awk '{print ($5==""?1:$5); exit}' "$_f")
+        [ "$_pn" = "$1" ] && rm -f "$_f"
+    done
+}
 # _nodemcu_conn ID  → sets NIP/NPT/CPSK for the given unit id (primary via
 # coin_config.env for #1, NODEMCU_EXTRA_FILE's id|title|ip|mac|port|psk|enabled
 # rows for #2+). Same resolution nodemcus_get/coin_reset already do inline for
@@ -267,6 +324,8 @@ _fmt_secs() {
 VOUCHER_FILE="$HDATA/vouchers.txt"
 NODEMCU_EXTRA_FILE="$HDATA/nodemcus_extra.txt"
 NODEMCU_ORDER_FILE="$HDATA/nodemcus_order.txt"
+NODEMCU_IDSEQ_FILE="$HDATA/nodemcus_idseq.txt"
+COIN_PENDING_DIR="$HDATA/coin_pending"
 # Drop a node id from the saved display-order file (best effort - the order
 # file is advisory; nodemcus_get and coin.sh both re-filter it against the
 # live set of ids, so a stale entry can never hide or duplicate a unit).
@@ -326,27 +385,65 @@ _nodemcu_count() {
     [ -f "$NODEMCU_EXTRA_FILE" ] && _c=$(( _c + $($BB awk -F'|' '$1 ~ /^[0-9]+$/ {n++} END{print n+0}' "$NODEMCU_EXTRA_FILE") ))
     printf '%s' "$_c"
 }
-# Reassign every NodeMCU a pool IP (lowest-first, primary then extras order) so
-# they stay valid after the pool moves. Caller must have confirmed count <=
-# pool size and set the in-memory PORTAL_IP / DHCP_START to the NEW values.
+# Keep every NodeMCU inside the (possibly moved/shrunk) pool. A unit whose IP is
+# still a valid, unclaimed pool address KEEPS it (stable IPs, as the changelog
+# promises); only units that fell outside the pool - or collide - are given the
+# lowest free pool address (primary first, then file order). The old version
+# re-packed everyone on every DHCP save, so deleting a middle unit made the next
+# DNS-only save silently re-IP the units after it. MACs of units that actually
+# moved go to /tmp/hotspot_nodemcu_moved for lmehspt.sh's nodemcu_apply_moves
+# (targeted kick). Caller must have confirmed count <= pool size and set the
+# in-memory PORTAL_IP / DHCP_START to the NEW values.
 _dhcp_renormalize_ips() {
-    set -- $(_nodemcu_pool_ips)
-    _i=1
+    local _pool _pip _pmac _src _out="/tmp/nm_renorm.out" _npip
+    _pool=$(_nodemcu_pool_ips | $BB tr '\n' ' ')
     _pip="${NODEMCU_IP:-$(read_lmehspt_var NODEMCU_IP)}"
-    if [ -n "$_pip" ]; then
-        eval "_new=\${$_i}"
-        save_coin_env_var NODEMCU_IP "$_new"; set_lmehspt_var NODEMCU_IP "$_new"; set_globals_var NODEMCU_IP "$_new"
-        _i=$(( _i + 1 ))
+    _pmac="${NODEMCU_MAC:-$(read_lmehspt_var NODEMCU_MAC)}"
+    _src="$NODEMCU_EXTRA_FILE"; [ -f "$_src" ] || _src=/dev/null
+    rm -f /tmp/hotspot_nodemcu_moved
+
+    _lock
+    $BB awk -F'|' -v OFS='|' -v pool="$_pool" -v pip="$_pip" -v pmac="$_pmac" '
+        function nextfree() {
+            while (c <= np && (P[c] in used)) c++
+            if (c > np) return ""
+            used[P[c]] = 1
+            return P[c]
+        }
+        BEGIN { np = split(pool, P, " "); for (i = 1; i <= np; i++) inpool[P[i]] = 1; c = 1 }
+        $1 ~ /^[0-9]+$/ { n++; id[n]=$1; ti[n]=$2; ip[n]=$3; mac[n]=$4; pt[n]=$5; ps[n]=$6; en[n]=$7 }
+        END {
+            # pass 1: keep any valid, unclaimed pool IP (primary first)
+            if (pip != "" && (pip in inpool) && !(pip in used)) { used[pip] = 1; npip = pip }
+            for (i = 1; i <= n; i++)
+                if (ip[i] != "" && (ip[i] in inpool) && !(ip[i] in used)) { used[ip[i]] = 1; nip[i] = ip[i] }
+            # pass 2: re-home the rest onto the lowest free pool addresses
+            if (pip != "" && npip == "") { npip = nextfree(); if (npip == "") npip = pip }
+            for (i = 1; i <= n; i++)
+                if (nip[i] == "") { nip[i] = nextfree(); if (nip[i] == "") nip[i] = ip[i] }
+            print "P", npip
+            if (pip != "" && npip != pip && pmac != "") print "M", pmac
+            for (i = 1; i <= n; i++) {
+                if (nip[i] != ip[i]) { chg = 1; if (mac[i] != "") print "M", mac[i] }
+                print "R", id[i], ti[i], nip[i], mac[i], pt[i], ps[i], en[i]
+            }
+            if (chg) print "X", 1
+        }' "$_src" > "$_out" 2>/dev/null || { rm -f "$_out"; _unlock; return 1; }
+
+    _npip=$($BB sed -n 's/^P|//p' "$_out")
+    $BB sed -n 's/^M|//p' "$_out" > /tmp/hotspot_nodemcu_moved
+    [ -s /tmp/hotspot_nodemcu_moved ] || rm -f /tmp/hotspot_nodemcu_moved
+    # Only touch flash when something actually changed.
+    if $BB grep -q '^X|1$' "$_out" && [ -f "$NODEMCU_EXTRA_FILE" ]; then
+        $BB sed -n 's/^R|//p' "$_out" > "${NODEMCU_EXTRA_FILE}.tmp" \
+            && $BB mv "${NODEMCU_EXTRA_FILE}.tmp" "$NODEMCU_EXTRA_FILE"
+        sync
     fi
-    if [ -f "$NODEMCU_EXTRA_FILE" ]; then
-        : > /tmp/nm_renorm.tmp
-        while IFS='|' read -r _rid _rt _rip _rm _rp _rk _re; do
-            case "$_rid" in ''|*[!0-9]*) continue ;; esac
-            eval "_new=\${$_i}"
-            printf '%s|%s|%s|%s|%s|%s|%s\n' "$_rid" "$_rt" "$_new" "$_rm" "$_rp" "$_rk" "$_re" >> /tmp/nm_renorm.tmp
-            _i=$(( _i + 1 ))
-        done < "$NODEMCU_EXTRA_FILE"
-        $BB mv /tmp/nm_renorm.tmp "$NODEMCU_EXTRA_FILE"; sync
+    rm -f "$_out"
+    _unlock
+
+    if [ -n "$_npip" ] && [ "$_npip" != "$_pip" ]; then
+        save_coin_env_var NODEMCU_IP "$_npip"; set_lmehspt_var NODEMCU_IP "$_npip"; set_globals_var NODEMCU_IP "$_npip"
     fi
 }
 # ── DHCP dynamic lease helpers (leases page: list/renew/delete) ────────────
@@ -2347,18 +2444,25 @@ if echo "$QS" | $BB grep -q "action=nodemcu_add"; then
     [ "$NENV" = "0" ] && NENV=0 || NENV=1
     NPORTV=8080   # fixed: NodeMCU firmware always listens on 8080
     load_coin_env
-    # IP is auto-assigned from the pool below the DHCP start; adding is refused
-    # once every usable address is taken (that cap IS the NodeMCU limit).
-    NIPV=$(_next_free_nodemcu_ip)
-    [ -z "$NIPV" ] && err_json "pool_full"
 
     mkdir -p "$HDATA"; touch "$NODEMCU_EXTRA_FILE"
 
+    # Everything that decides identity (duplicate MAC, free IP, next id) is
+    # evaluated INSIDE the lock so two concurrent adds can't be handed the same
+    # address or id.
     _lock
-    NEXT_ID=$($BB awk -F'|' '$1 ~ /^[0-9]+$/ && $1+0>m{m=$1+0} END{print m+0}' "$NODEMCU_EXTRA_FILE" 2>/dev/null)
-    [ -z "$NEXT_ID" ] && NEXT_ID=0
-    [ "$NEXT_ID" -lt 1 ] && NEXT_ID=1
-    NEXT_ID=$(( NEXT_ID + 1 ))
+    if _nodemcu_mac_in_use "$NMACV" 0; then
+        _unlock
+        err_json "mac_in_use"
+    fi
+    # IP is auto-assigned from the pool below the DHCP start; adding is refused
+    # once every usable address is taken (that cap IS the NodeMCU limit).
+    NIPV=$(_next_free_nodemcu_ip)
+    if [ -z "$NIPV" ]; then
+        _unlock
+        err_json "pool_full"
+    fi
+    NEXT_ID=$(_nodemcu_next_id)
 
     printf '%s|%s|%s|%s|%s|%s|%s\n' "$NEXT_ID" "$NTITLE" "$NIPV" "$NMACV" "$NPORTV" "$NPSKV" "$NENV" >> "$NODEMCU_EXTRA_FILE"
     sync
@@ -2433,6 +2537,9 @@ if echo "$QS" | $BB grep -q "action=nodemcu_edit"; then
         OLD_NIP=$(read_lmehspt_var NODEMCU_IP)
         OLD_NMC=$(read_lmehspt_var NODEMCU_MAC)
         OLD_NEN=$(read_lmehspt_var NODEMCU_1_ENABLED)
+        if [ "$NMACV" != "$OLD_NMC" ] && _nodemcu_mac_in_use "$NMACV" 1; then
+            err_json "mac_in_use"
+        fi
 
         # NODEMCU_IP is intentionally left untouched.
         for _kv in "NODEMCU_MAC=$NMACV" "NODEMCU_PORT=$NPORTV" "NODEMCU_1_TITLE=$NTITLE" "NODEMCU_1_ENABLED=$NENV" "COIN_PSK=$NPSKV"; do
@@ -2469,16 +2576,25 @@ if echo "$QS" | $BB grep -q "action=nodemcu_edit"; then
     OLD_IPV=$(printf '%s' "$OLD_ROW" | awk -F'|' '{print $3}')
     OLD_MACV=$(printf '%s' "$OLD_ROW" | awk -F'|' '{print $4}')
     NIPV="$OLD_IPV"   # keep the unit's existing (auto-assigned) IP
+    # Only police the MAC when it is being CHANGED, so an install that already
+    # has a duplicate can still edit title/PSK on those units.
+    if [ "$OLD_MACV" != "$NMACV" ] && _nodemcu_mac_in_use "$NMACV" "$NID"; then
+        _unlock
+        err_json "mac_in_use"
+    fi
 
+    # Temp file lives NEXT TO the target (same filesystem) so the mv is an
+    # atomic rename; /tmp -> flash is copy+unlink and a power cut mid-copy
+    # could truncate the file and lose every unit's PSK.
     NM_RC=0
-    $BB grep -v "^${NID}|" "$NODEMCU_EXTRA_FILE" > /tmp/nm_edit.tmp 2>/dev/null || NM_RC=$?
+    $BB grep -v "^${NID}|" "$NODEMCU_EXTRA_FILE" > "${NODEMCU_EXTRA_FILE}.tmp" 2>/dev/null || NM_RC=$?
     if [ "$NM_RC" -gt 1 ]; then
-        rm -f /tmp/nm_edit.tmp 2>/dev/null
+        rm -f "${NODEMCU_EXTRA_FILE}.tmp" 2>/dev/null
         _unlock
         err_json "read_error"
     fi
-    printf '%s|%s|%s|%s|%s|%s|%s\n' "$NID" "$NTITLE" "$NIPV" "$NMACV" "$NPORTV" "$NPSKV" "$NENV" >> /tmp/nm_edit.tmp
-    $BB mv /tmp/nm_edit.tmp "$NODEMCU_EXTRA_FILE"
+    printf '%s|%s|%s|%s|%s|%s|%s\n' "$NID" "$NTITLE" "$NIPV" "$NMACV" "$NPORTV" "$NPSKV" "$NENV" >> "${NODEMCU_EXTRA_FILE}.tmp"
+    $BB mv "${NODEMCU_EXTRA_FILE}.tmp" "$NODEMCU_EXTRA_FILE"
     sync
     _unlock
 
@@ -2755,6 +2871,13 @@ if echo "$QS" | $BB grep -q "action=nodemcu_del"; then
     read -n "$CONTENT_LENGTH" POST_DATA
     NID=$(printf '%s' "$POST_DATA" | $BB sed -n 's/.*id=\([^&]*\).*/\1/p' | $BB tr -cd '0-9')
     [ -z "$NID" ] && err_json "missing_id"
+    FORCE=$(printf '%s' "$POST_DATA" | $BB sed -n 's/.*force=\([^&]*\).*/\1/p' | $BB tr -cd '0-9')
+
+    # Refuse while the unit has a live session or unreplayed coins; the admin
+    # UI offers a confirmed retry with force=1.
+    if [ "$FORCE" != "1" ] && _nodemcu_busy "$NID"; then
+        err_json "node_busy"
+    fi
 
     # ---- Deleting the primary (#1): there is no separate row to drop, so wipe
     # its config vars. No promotion happens - the box is simply left with no
@@ -2781,7 +2904,12 @@ if echo "$QS" | $BB grep -q "action=nodemcu_del"; then
         if [ -n "$OLD_NIP" ]; then
             ip neigh del "$OLD_NIP" dev "$HOTSPOT_BR" 2>/dev/null
             $BB arp -d "$OLD_NIP" 2>/dev/null
+            # Its FORWARD DROP used to be left behind until the next restart.
+            while iptables -t filter -D FORWARD -d "$OLD_NIP" -j DROP 2>/dev/null; do :; done
         fi
+        NODEMCU_IP=""
+        apply_primary_nodemcu_fw
+        _nodemcu_purge_state "1" "$FORCE"
         touch /tmp/hotspot_qos_reload
         _order_remove_id "1"
         ok_json "{\"ok\":true,\"id\":1}"
@@ -2801,6 +2929,7 @@ if echo "$QS" | $BB grep -q "action=nodemcu_del"; then
     rm -f /tmp/udhcpd.leases
     start_dhcp
     apply_extra_nodemcu_fw
+    _nodemcu_purge_state "$NID" "$FORCE"
 
     _order_remove_id "$NID"
     ok_json "{\"ok\":true,\"id\":$NID}"

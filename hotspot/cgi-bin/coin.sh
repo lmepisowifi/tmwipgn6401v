@@ -766,6 +766,27 @@ start)
     _N_EN=$(_node_field "$NODE_ID" 7)
     { [ -n "$_N_IP" ] && [ "${_N_EN:-1}" = "1" ]; } || _err "Selected coin slot is unavailable"
 
+    # One live coin session per client across ALL units. The lock check below
+    # is per-node, so without this a client could open a session on slot 2
+    # while still holding one on slot 1; the config/resume path assumes a
+    # client holds at most one lock and would only ever resume the first. An
+    # orphaned or expired lock (no session file, or older than the same
+    # staleness window used below) is ignored so it can't block anyone.
+    for _xn in $(_node_ids); do
+        [ "$_xn" = "$NODE_ID" ] && continue
+        _xlf="/tmp/coin_lock_${_xn}"
+        [ -f "$_xlf" ] || continue
+        [ "$(awk '{print $3}' "$_xlf")" = "$CLIENT_MAC" ] || continue
+        _xl_sid=$(awk '{print $1}' "$_xlf")
+        [ -f "/tmp/coin_sessions/${_xl_sid}" ] || continue
+        _xl_time=$(awk '{print $2}' "$_xlf")
+        case "$_xl_time" in ''|*[!0-9]*) continue ;; esac
+        _xl_stale=$(( COIN_TIMEOUT + 15 ))
+        [ "$(awk '{print $4}' "$_xlf")" = "CANCELLING" ] && _xl_stale=10
+        [ $(( NOW - _xl_time )) -lt "$_xl_stale" ] || continue
+        _err "You already have a coin session open on another slot. Finish or cancel it first."
+    done
+
     LOCK_FILE="/tmp/coin_lock_${NODE_ID}"
     QFILE="/tmp/coin_queue_${NODE_ID}.txt"
 

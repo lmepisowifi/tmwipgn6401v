@@ -395,6 +395,8 @@ function submitNodemcu(){
             toastr.success(_editingId ? 'NodeMCU updated' : 'NodeMCU added');
             if (_nmModal) _nmModal.hide();
             loadNodemcus();
+        } else if (d.error === 'mac_in_use') {
+            toastr.error('That MAC address is already used by another NodeMCU.');
         } else if (d.error === 'pool_full') {
             toastr.error('No free IP left — the DHCP range only allows ' + (_maxUnits||0) + ' NodeMCU' + ((_maxUnits||0)>1?'s':'') + '. Widen the range on the DHCP Settings page to add more.');
         } else {
@@ -404,17 +406,21 @@ function submitNodemcu(){
     .catch(function(){ btn.disabled = false; btn.textContent = orig; toastr.error('Network error'); });
 }
 
-function delNodemcu(id, btn){
+function delNodemcu(id, btn, force){
     var n = _nodemcus.filter(function(x){ return String(x.id)===String(id); })[0];
     var msg = (n && n.primary)
         ? 'Delete the PRIMARY NodeMCU? This clears the box\'s built-in coin acceptor config entirely — it will stop accepting coins until a unit is configured again.'
         : 'Delete this NodeMCU? Customers using it mid-session may lose their connection.';
-    if (!confirm(msg)) return;
+    if (!force && !confirm(msg)) return;
     btn.disabled=true; btn.textContent='…';
-    fetch('/cgi-bin/hotspot.cgi?action=nodemcu_del',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'id='+id})
+    fetch('/cgi-bin/hotspot.cgi?action=nodemcu_del',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'id='+id+(force?'&force=1':'')})
     .then(function(r){ return r.json(); })
     .then(function(d){
         if (d.ok){ toastr.success('Deleted'); if(_editingId===id){ _editingId=null; if(_nmModal) _nmModal.hide(); } loadNodemcus(); }
+        else if (d.error === 'node_busy' && !force) {
+            btn.disabled=false; btn.textContent='Delete';
+            if (confirm('This unit has a coin session in progress or coins not yet credited. Deleting it now can lose those coins.\n\nDelete anyway?')) delNodemcu(id, btn, true);
+        }
         else { toastr.error('Delete failed: '+(d.error||'')); btn.disabled=false; btn.textContent='Delete'; }
     })
     .catch(function(){ toastr.error('Network error'); btn.disabled=false; btn.textContent='Delete'; });

@@ -949,6 +949,60 @@ wait_for_wlan_ready() {
     fi
 }
 
+# ── Primary NodeMCU (#1) firewall isolation ────────────────────────────────
+# Same re-entrant mark-file idea as apply_extra_nodemcu_fw below, for the
+# primary. Without it the primary's FORWARD DROP was inserted once by
+# setup_firewall and only ever removed by address, so a primary whose IP moved
+# (DHCP pool re-pack, gateway change) or was deleted left its old rule behind
+# and a re-pack never covered the new address until the next full restart.
+NODEMCU_PRIMARY_FW_MARK="/tmp/hotspot_nodemcu_primary.mark"
+apply_primary_nodemcu_fw() {
+    if [ -f "$NODEMCU_PRIMARY_FW_MARK" ]; then
+        while IFS= read -r _old_ip; do
+            [ -n "$_old_ip" ] && iptables -t filter -D FORWARD -d "$_old_ip" -j DROP 2>/dev/null
+        done < "$NODEMCU_PRIMARY_FW_MARK"
+    fi
+    : > "$NODEMCU_PRIMARY_FW_MARK"
+    [ -n "$NODEMCU_IP" ] || return 0
+    # Also sweep any untracked copy (inserted by a version without the mark
+    # file) so exactly one rule is left for the current address.
+    while iptables -t filter -D FORWARD -d "$NODEMCU_IP" -j DROP 2>/dev/null; do :; done
+    iptables -t filter -I FORWARD -d "$NODEMCU_IP" -j DROP 2>/dev/null \
+        && printf '%s\n' "$NODEMCU_IP" >> "$NODEMCU_PRIMARY_FW_MARK"
+}
+
+# Drop the kernel's cached ARP entry for every NodeMCU address. coin_result.sh's
+# Guard 2 trusts /proc/net/arp, so an entry cached for an address that now
+# belongs to a different unit would reject that unit's coin POSTs with "MAC
+# mismatch" until it aged out.
+flush_nodemcu_arp() {
+    _fl_ips="$NODEMCU_IP"
+    if [ -f "$NODEMCU_EXTRA_FILE" ]; then
+        _fl_ips="$_fl_ips $($BB awk -F'|' '$1 ~ /^[0-9]+$/ && $3 != "" {printf "%s ", $3}' "$NODEMCU_EXTRA_FILE")"
+    fi
+    for _fl_ip in $_fl_ips; do
+        ip neigh del "$_fl_ip" dev "$HOTSPOT_BR" 2>/dev/null
+        $BB arp -d "$_fl_ip" 2>/dev/null
+    done
+}
+
+# Run after anything that may have changed a NodeMCU address (DHCP range save,
+# gateway move): re-point the DROP isolation at the CURRENT addresses, flush
+# stale ARP, then kick ONLY the units whose address actually moved (hotspot.cgi's
+# _dhcp_renormalize_ips lists their MACs in NODEMCU_MOVED_FILE). Units that kept
+# their IP are left alone, so a DNS-only save no longer bounces every coin slot.
+NODEMCU_MOVED_FILE="/tmp/hotspot_nodemcu_moved"
+nodemcu_apply_moves() {
+    apply_primary_nodemcu_fw
+    apply_extra_nodemcu_fw
+    flush_nodemcu_arp
+    [ -f "$NODEMCU_MOVED_FILE" ] || return 0
+    while IFS= read -r _mv_mac; do
+        [ -n "$_mv_mac" ] && kick_sta_mac "$_mv_mac"
+    done < "$NODEMCU_MOVED_FILE"
+    rm -f "$NODEMCU_MOVED_FILE"
+}
+
 # ── Extra NodeMCU coin-acceptor firewall isolation ─────────────────────────
 # Applies the same "unreachable except via the router's own proxy scripts"
 # FORWARD DROP the primary NodeMCU gets (see setup_firewall/cleanup_old_hotspot
@@ -1078,6 +1132,12 @@ cleanup_old_hotspot() {
     iptables -t nat -F HOTSPOT 2>/dev/null
     iptables -t nat -X HOTSPOT 2>/dev/null
     iptables -t filter -D FORWARD -d $NODEMCU_IP -j DROP 2>/dev/null
+    if [ -f "$NODEMCU_PRIMARY_FW_MARK" ]; then
+        while IFS= read -r _old_ip; do
+            [ -n "$_old_ip" ] && iptables -t filter -D FORWARD -d "$_old_ip" -j DROP 2>/dev/null
+        done < "$NODEMCU_PRIMARY_FW_MARK"
+        : > "$NODEMCU_PRIMARY_FW_MARK"
+    fi
     if [ -f "$NODEMCU_EXTRA_FW_MARK" ]; then
         while IFS= read -r _old_ip; do
             [ -n "$_old_ip" ] && iptables -t filter -D FORWARD -d "$_old_ip" -j DROP 2>/dev/null
@@ -1346,7 +1406,7 @@ setup_firewall() {
     iptables -t filter -A HOTSPOT_FWD -j DROP
     iptables -t filter -D FORWARD -i $HOTSPOT_BR -j HOTSPOT_FWD 2>/dev/null
     iptables -t filter -I FORWARD -i $HOTSPOT_BR -j HOTSPOT_FWD
-    iptables -t filter -I FORWARD -d $NODEMCU_IP -j DROP 2>/dev/null
+    apply_primary_nodemcu_fw
     apply_extra_nodemcu_fw
     # ── LAN isolation ──────────────────────────────────────────────────────────
     case "${LAN_ISOLATE:-1}" in
@@ -3261,6 +3321,10 @@ apply_portal_ip_change() {
     done
     [ "$new_subnet" != "$old_subnet" ] && rm -f /tmp/udhcpd.leases
     start_dhcp
+    # NodeMCUs were re-addressed into the new pool by hotspot.cgi; make sure the
+    # DROP rules, ARP cache and associations follow (setup_firewall above ran
+    # before this point, so this is a no-op re-apply for the rules themselves).
+    nodemcu_apply_moves
 
     # 8. Restart captive-portal httpd on new IP:port
     # Match on the hotspot's httpd.conf rather than just "$old_ip:$old_port" —
@@ -3658,15 +3722,12 @@ fi
             done
             rm -f /tmp/udhcpd.leases
             start_dhcp
-            # Nudge every NodeMCU to re-DHCP now so a moved pool (new static
-            # IPs) takes effect immediately instead of at its next lease renewal.
-            [ -n "$NODEMCU_MAC" ] && kick_sta_mac "$NODEMCU_MAC"
-            if [ -f "$NODEMCU_EXTRA_FILE" ]; then
-                while IFS='|' read -r _dnid _dnt _dnip _dnmac _dnp _dnk _dne; do
-                    case "$_dnid" in ''|*[!0-9]*) continue ;; esac
-                    [ -n "$_dnmac" ] && kick_sta_mac "$_dnmac"
-                done < "$NODEMCU_EXTRA_FILE"
-            fi
+            # A save can re-pack NodeMCU addresses (hotspot.cgi's
+            # _dhcp_renormalize_ips): re-point the FORWARD DROP isolation at
+            # the current IPs, flush stale ARP, and nudge ONLY the units that
+            # actually moved to re-DHCP so the new static IP takes effect now
+            # instead of at their next lease renewal.
+            nodemcu_apply_moves
         fi
 
         # Anti-tether hot-toggle: if ANTI_TETHER changed since last tick, apply.
