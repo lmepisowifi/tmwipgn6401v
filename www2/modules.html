@@ -176,7 +176,8 @@ var _errorMessages = {
     'checksum_mismatch':     'The downloaded file failed verification — try again.',
     'extract_failed':        'Could not unpack the downloaded module — try again.',
     'bad_module_payload':    'The downloaded module was missing expected files — try again.',
-    'install_interrupted':   'The device lost track of this install (possibly a reboot or power loss) — please try again.'
+    'install_interrupted':   'The device lost track of this install (possibly a reboot or power loss) — please try again.',
+    'apply_failed':          'Could not write the module to flash (the device may be out of storage) — nothing was changed; free some space and try again.'
 };
 function errorMessage(code){ return _errorMessages[code] || ('Failed (' + (code || 'unknown_error') + ').'); }
 
