@@ -50,7 +50,10 @@
         /* 32 px high like the "..." button, so the header is 38 px like every other card header (user decision 2026-12-03 19:51: shrink it to match). style.css gives .form-select
            height:34px !important, which would make the header 40 px, so this needs !important too. */
         .sess-filter select { height:32px !important; min-height:0; width:auto; max-width:55vw; padding:0 30px 0 10px !important; }
-        @media (max-width:480px) { .sess-filter-lbl { display:none; } }   /* a phone has no room for "Filter By:" next to the title; the select still shows the chosen filter and keeps its aria-label */
+        /* Phones: the label and the select have to fit next to the title, so the header's side padding is 10 px (14 px elsewhere) and the gaps are 6 px and 4 px.
+           Below 348 px there is no room even then ("Sessions (0 of 12)" is cut from there down), so the label is hidden there; the select still shows the chosen filter and keeps its aria-label. */
+        @media (max-width:480px) { .sess-head { padding-left:10px !important; padding-right:10px !important; gap:6px; } .sess-filter { gap:4px; } }
+        @media (max-width:347px) { .sess-filter-lbl { display:none; } }
         .sess-card { display:flex; align-items:center; gap:12px; padding:12px 14px; border-bottom:1px solid var(--border-color); }
         .sess-card:last-child { border-bottom:none; }
         .sess-card[hidden], .sess-menu[hidden] { display:none; }   /* bootstrap.min.css already has [hidden]{display:none!important}; this keeps the filter and the menu working even if that rule is not loaded */
@@ -108,7 +111,7 @@
                 <button type="button" class="sess-round" id="hdr-menu-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="sess-menu"
                         aria-label="Sessions actions" onclick="toggleMenu('header', this)">&hellip;</button>
             </div>
-            <label class="sess-filter"><span class="sess-filter-lbl">Filter By:</span>
+            <label class="sess-filter"><span class="sess-filter-lbl">Filter:</span>
                 <select id="sess-filter" class="form-select form-select-sm" aria-label="Filter sessions" onchange="applyView()">
                     <option value="all">All</option><option value="active">Active</option><option value="paused">Paused</option><option value="coins">Coins only</option>
                 </select>
