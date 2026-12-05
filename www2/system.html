@@ -314,7 +314,18 @@
         fetch('/cgi-bin/lme.cgi?action=system_status', { cache: 'no-store' })
             .then(function(r) { return r.json(); })
             .then(function(d) {
-                document.getElementById('device-name').value = d.device_name || '';
+                // A stored hostname that validateHostname() refuses (the stock "RTK_GW" has an
+                // underscore) is not put in the field: Apply would stop on it and also hold back the
+                // serial, MAC and PON settings. It is shown as the placeholder instead; blank keeps it.
+                var hnEl  = document.getElementById('device-name');
+                var hnCur = d.device_name || '';
+                if (hnCur && validateHostname(hnCur) !== null) {
+                    hnEl.value = '';
+                    hnEl.placeholder = 'Current: ' + hnCur;
+                } else {
+                    hnEl.value = hnCur;
+                    hnEl.placeholder = 'e.g. lmepisowifi';
+                }
                 document.getElementById('hw-serial').value = d.hw_serial_no || '';
                 document.getElementById('sys-mac').value   = d.mac || '';
                 var sel  = document.getElementById('pon-mode');
