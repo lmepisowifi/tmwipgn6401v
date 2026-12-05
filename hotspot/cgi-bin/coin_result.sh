@@ -665,7 +665,8 @@ case "$DBYTES" in 0|'') ;; *)
                 DATA_GRANTED=1; DATA_NOTE="${DATA_GRANT_REASON}" ;;
             *)
                 # NOTHING was credited: give the coins back and let the NodeMCU retry. Its session file and non-volatile mirror are untouched,
-                # so a retry starts from the same state (it only looks for "ok":true and retries every 5 s, A-22).
+                # so a retry starts from the same state (the sketch keeps the result queued and retries it: every 5 s for its first
+                # attempts, then every 20 s, for up to 10 minutes; "try_again" is not a final refusal, so it does not drop the result).
                 _bank_set "$CLIENT_MAC" "$BANKED"
                 logger -t coin_result "grant_data failed (${DATA_GRANT_REASON:-no_lib}): coins returned, NodeMCU will retry" 2>/dev/null
                 _unlock

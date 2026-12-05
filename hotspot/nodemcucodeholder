@@ -168,6 +168,7 @@ struct PendingResult {
     char          body[96];          // "sid="+16 + "&amount="+~10 + "&sig="+32
     char          recoverBody[128];  // signed recovery grant (see endSession); "" when not applicable
     uint8_t       tries;             // real delivery attempts so far
+    bool          coins;             // the session ended with coins in it (finalAmount > 0): worth retrying a refusal that can clear
     unsigned long queuedMs;
 };
 PendingResult resultQ[RESULT_QUEUE_LEN];
@@ -791,6 +792,21 @@ static void resultQPop() {
     resultQCount--;
 }
 
+// A refusal that no retry can turn into an "ok": the router rejected the REQUEST itself
+// (signature, shape of sid / amount / mac, a missing field), or, for a normal end-of-session
+// POST with no recovery grant behind it, the session is gone ("Session expired" / "Session not
+// found"; the recovery grant needs no session, so it never gets those). Every other error
+// coin_result.sh sends describes the MOMENT and can clear: "try_again" (a failed data grant;
+// the coins were put back), "MAC mismatch" (the ARP entry for this unit is not resolved yet or
+// is still the old unit's), "Forbidden" (this address is not in the node registry yet, e.g. just
+// after a DHCP save moved it), "POST required" / "Empty body" (a garbled request).
+static bool resultRefusalIsFinal(const String& resp) {
+    return resp.indexOf("Bad sig")         >= 0 || resp.indexOf("Invalid sid")     >= 0 ||
+           resp.indexOf("Invalid amount")  >= 0 || resp.indexOf("Invalid mac")     >= 0 ||
+           resp.indexOf("Missing params")  >= 0 || resp.indexOf("Session expired") >= 0 ||
+           resp.indexOf("Session not found") >= 0;
+}
+
 // One delivery attempt for the OLDEST queued result.
 // - No attempt (and nothing consumed) while WiFi is down.
 // - The first RESULT_NORMAL_TRIES go out as the normal end-of-session POST. The
@@ -800,6 +816,11 @@ static void resultQPop() {
 //   recovery grant coin_result.sh already supports (md5(PSK:SID:AMOUNT:MAC:recover)) —
 //   it needs no live session and is idempotent via the router's .result file, so a
 //   result that was in fact delivered (reply lost) or already rescued is not paid twice.
+// - A refusal of the recovery grant (or of a normal POST when there is no grant to fall back
+//   to) drops the result only when it is final (resultRefusalIsFinal) or the session had no
+//   coins. Any other refusal keeps it queued: it is retried every 5 s for the first
+//   RESULT_FAST_TRIES real attempts and every 20 s after that, until RESULT_MAX_AGE_MS
+//   (loop()), the same patience as a router that does not answer.
 void post_result() {
     if (resultQCount == 0) return;
     if (WiFi.status() != WL_CONNECTED) return;
@@ -818,20 +839,24 @@ void post_result() {
     // call blocks loop() (and coinServer.handleClient()) for up to this long.
     http.setTimeout(1500);
     http.addHeader("Content-Type", "application/x-www-form-urlencoded");
-    bool delivered = false, refused = false;
+    bool delivered = false, refused = false, refusedFinal = false;
     if (http.POST((uint8_t*)body, strlen(body)) > 0) {
         String resp = http.getString();
         if      (resp.indexOf("\"ok\":true") >= 0)                                  delivered = true;
-        else if (resp.indexOf("\"error\"") >= 0 || resp.indexOf("\"ok\":false") >= 0) refused = true;
+        else if (resp.indexOf("\"error\"") >= 0 || resp.indexOf("\"ok\":false") >= 0) { refused = true; refusedFinal = resultRefusalIsFinal(resp); }
     }
     http.end();
 
     if (delivered) {
         resultQPop();
     } else if (refused) {
-        // The router answered, so more of the same form can't help.
-        if (!useRecover && r.recoverBody[0] != '\0') r.tries = RESULT_NORMAL_TRIES;  // go straight to the recovery grant
-        else resultQPop();                                                          // refused even as a grant / nothing else to try
+        if (!useRecover && r.recoverBody[0] != '\0') {
+            r.tries = RESULT_NORMAL_TRIES;      // go straight to the recovery grant
+        } else if (refusedFinal || !r.coins) {
+            resultQPop();                       // the router will never take it, or there was nothing to protect
+        }
+        // else: the refusal can clear (see resultRefusalIsFinal). Keep the entry; tries was counted above, so
+        // loop() sends it again after 5 s (first RESULT_FAST_TRIES attempts) or 20 s, until RESULT_MAX_AGE_MS.
     }
 }
 
@@ -850,6 +875,7 @@ void endSession() {
     PendingResult& e = resultQ[resultQCount];
     memset(&e, 0, sizeof(e));
     e.queuedMs = millis();
+    e.coins    = (finalAmount > 0);
 
     char plain[SIG_PLAIN_LEN], sig[33];
     snprintf(plain, sizeof(plain), "%s:%s:%d:end", cfg.psk, activeSid, finalAmount);
