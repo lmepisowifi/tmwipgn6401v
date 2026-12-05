@@ -460,6 +460,34 @@ remove_files() {
     sync
 }
 
+# Prints "y" when some file the module owns is still on disk. files_present looks only at the
+# sentinel (lmehspt.sh) and hotspot/, the first two entries remove_files deletes, so after a cut
+# in the middle of the list it says "gone" while pages remain. Same list and same skips as
+# remove_files; removes and writes nothing.
+files_left() {
+    module_files "$1" | while IFS= read -r rel; do
+        [ -n "$rel" ] || continue
+        case "$rel" in ""|hotspot_data|globals.env|config|.|..|/*|*..*) continue ;; esac
+        for _p in "$ROOT"/$rel; do
+            if [ -e "$_p" ] || [ -L "$_p" ]; then echo y; break 2; fi
+        done
+    done
+}
+
+# Is the mod_postremove half of an uninstall still undone? hotspot: globals.env still has
+# HOTSPOT_ENABLED set to anything but 0 (the first thing mod_postremove writes), or one of the
+# two tmpfs hardware-NAT markers is still there. Reads only: a clean boot writes and syncs nothing.
+postremove_pending() {
+    case "$1" in
+        hotspot)
+            if [ -f /tmp/hotspot_hwnat_off ] || [ -f /tmp/hotspot_hwnat_state ]; then return 0; fi
+            if [ -f "$GLOBALS" ] && $BB grep -q '^HOTSPOT_ENABLED=' "$GLOBALS" 2>/dev/null &&
+               ! $BB grep -Eq '^HOTSPOT_ENABLED=("0"|0)[[:space:]]*$' "$GLOBALS" 2>/dev/null; then return 0; fi
+            return 1 ;;
+        *) return 1 ;;
+    esac
+}
+
 # ============================================================
 # reconcile — enforce the saved state for every module. Safe on every boot
 # and after every base OTA. Migrates first-seen devices, and makes an
@@ -498,7 +526,17 @@ do_reconcile() {
             else
                 # An uninstall cut short by power loss can leave leftovers once
                 # the sentinel is gone; remove_files is idempotent, finish it.
+                # The post-remove half (HOTSPOT_ENABLED back to 0, hardware NAT
+                # restored) belongs to the same uninstall: run it too when files
+                # were left or it is still undone. Both are read BEFORE
+                # remove_files, and a clean boot (nothing left, nothing undone)
+                # runs mod_postremove not at all, so it writes nothing.
+                _left=""; [ -n "$(files_left "$_id")" ] && _left=1
                 remove_files "$_id"
+                if [ -n "$_left" ] || postremove_pending "$_id"; then
+                    log "reconcile: finishing the removal of $_id (an uninstall was cut short)"
+                    mod_postremove "$_id"
+                fi
             fi
         fi
     done
