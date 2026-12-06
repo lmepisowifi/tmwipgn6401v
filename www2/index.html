@@ -569,16 +569,34 @@
             .catch(function(){});
     }
 
+    // One Escape closes one thing. LAN Ports and WLAN Interfaces both listen on the document, so the key is given
+    // to ONE of them: the card that holds the focus, else the card whose tile was used last; if that card has
+    // nothing open, the other one (when it has). Decided once per key press (cached on the event), because the
+    // first listener closes its panel before the second one looks.
+    var _lastTile = '';   // 'lan' or 'wlan': the tile card used last
+    function _escOwner(e){
+        if(e._tileEscOwner !== undefined) return e._tileEscOwner;
+        var c = e.target && e.target.closest ? e.target.closest('[data-card="lan"],[data-card="wlan"]') : null;
+        var first = c ? c.getAttribute('data-card') : _lastTile;
+        var lanOpen = _lanSel >= 0, wlOpen = _wlSel >= 0;
+        var own;
+        if(first === 'wlan') own = wlOpen ? 'wlan' : (lanOpen ? 'lan' : '');
+        else                 own = lanOpen ? 'lan' : (wlOpen ? 'wlan' : '');
+        e._tileEscOwner = own;
+        return own;
+    }
+
     // Tiles are rebuilt by the poll, so listen on the document rather than on each button.
     document.addEventListener('click', function(e){
         var b = e.target.closest && e.target.closest('.lan-port[data-port]');
         if(!b) return;
+        _lastTile = 'lan';
         var n = parseInt(b.getAttribute('data-port'), 10);
         _lanSel = (_lanSel === n) ? -1 : n;
         renderLan();
     });
     document.addEventListener('keydown', function(e){
-        if(e.key === 'Escape' && _lanSel >= 0){
+        if(e.key === 'Escape' && _lanSel >= 0 && _escOwner(e) === 'lan'){
             var n = _lanSel; _lanSel = -1; renderLan();
             var b = document.querySelector('.lan-port[data-port="'+n+'"]'); if(b) b.focus();
         }
@@ -792,18 +810,20 @@
         var m = e.target.closest && e.target.closest('.lan-port[data-wlb]');
         var s = !m && e.target.closest && e.target.closest('.lan-port[data-wls]');
         if(m){
+            _lastTile = 'wlan';
             var b = parseInt(m.getAttribute('data-wlb'), 10);
             _wlSel = (_wlSel === b) ? -1 : b;
             _wlSub = -1;
             renderWlan();
         } else if(s && _wlSel >= 0){
+            _lastTile = 'wlan';
             var n = parseInt(s.getAttribute('data-wls'), 10);
             _wlSub = (_wlSub === n) ? -1 : n;
             renderWlan();
         }
     });
     document.addEventListener('keydown', function(e){
-        if(e.key !== 'Escape') return;
+        if(e.key !== 'Escape' || _escOwner(e) !== 'wlan') return;
         if(_wlSub >= 0){
             var n = _wlSub; _wlSub = -1; renderWlan();
             var sb = document.querySelector('.lan-port[data-wls="'+n+'"]'); if(sb) sb.focus();

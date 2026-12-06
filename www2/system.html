@@ -308,6 +308,7 @@
     // ---------------------------------------------------------------
     // Load current values from CGI
     // ---------------------------------------------------------------
+    var hwSerialKeep = false;   // the stored serial failed the page's check, so it is not in the field: blank keeps it
     function loadStatus() {
         setFormLocked(true);
         showOverlay('Loading\u2026');
@@ -326,7 +327,20 @@
                     hnEl.value = hnCur;
                     hnEl.placeholder = 'e.g. lmepisowifi';
                 }
-                document.getElementById('hw-serial').value = d.hw_serial_no || '';
+                // The hardware serial gets the same treatment: a stored one that validateHwSerial() refuses (checked
+                // after the upper-casing Apply does) would stop Apply too. It is shown as the placeholder, the field is
+                // blank, and blank then keeps it (hwSerialKeep); a stored serial that passes is prefilled as before.
+                var snEl  = document.getElementById('hw-serial');
+                var snCur = d.hw_serial_no || '';
+                if (snCur && validateHwSerial(snCur.trim().toUpperCase()) !== null) {
+                    snEl.value = '';
+                    snEl.placeholder = 'Current: ' + snCur;
+                    hwSerialKeep = true;
+                } else {
+                    snEl.value = snCur;
+                    snEl.placeholder = 'e.g. YOTC-M2G40-000001';
+                    hwSerialKeep = false;
+                }
                 document.getElementById('sys-mac').value   = d.mac || '';
                 var sel  = document.getElementById('pon-mode');
                 // pon_mode 0 (RJ45 Ethernet) is falsy — don't use || here
@@ -351,13 +365,21 @@
     // ---------------------------------------------------------------
     // Apply settings
     // ---------------------------------------------------------------
+    // After a successful Apply what is stored is what was sent. A blank field kept the old value, so its
+    // "Current: ..." placeholder is still right; a typed value passed the same checks and is now the stored one,
+    // so the placeholder goes back to the plain example (what loadStatus() gives for a valid stored value).
+    function noteApplied(hnVal, snVal) {
+        if (hnVal) document.getElementById('device-name').placeholder = 'e.g. lmepisowifi';
+        if (snVal) { document.getElementById('hw-serial').placeholder = 'e.g. YOTC-M2G40-000001'; hwSerialKeep = false; }
+    }
+
     function applySettings() {
         var hnVal  = document.getElementById('device-name').value.trim();
         var hnErr  = validateHostname(hnVal);
         setFieldError('device-name', 'device-name-err', hnErr);
 
         var snVal  = document.getElementById('hw-serial').value.trim().toUpperCase();
-        var snErr  = validateHwSerial(snVal);
+        var snErr  = (snVal === '' && hwSerialKeep) ? null : validateHwSerial(snVal);   // lme.cgi leaves the serial alone when it is empty
         setFieldError('hw-serial', 'hw-serial-err', snErr);
 
         var macVal = document.getElementById('sys-mac').value.trim().toUpperCase();
@@ -392,9 +414,11 @@
         .then(function(res) {
             overlaySpinner.style.display = 'none';
             if (res.ok && res.text.trim() === 'OK') {
+                noteApplied(hnVal, snVal);
                 overlayTxt.textContent = 'Settings Applied.';
                 setTimeout(function() { hideOverlay(function() { setFormLocked(false); }); }, 1500);
             } else if (res.ok && res.text.trim() === 'REBOOT') {
+                noteApplied(hnVal, snVal);
                 // PON mode changed — device will reboot
                 var secs = 60;
                 overlaySpinner.style.display = '';

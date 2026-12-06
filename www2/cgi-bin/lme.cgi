@@ -544,6 +544,7 @@ if [ "$REQUEST_METHOD" = "GET" ]; then
             | busybox cut -d'=' -f2- \
             | busybox tr -d '\r\n' | busybox sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
         ESC_DEVICE_NAME=$(printf '%s' "$DEVICE_NAME" | busybox sed 's/\\/\\\\/g; s/"/\\"/g')
+        ESC_HW_SERIAL=$(printf '%s' "$HW_SERIAL" | busybox sed 's/\\/\\\\/g; s/"/\\"/g')
         MAC=$(echo "$MAC_RAW" \
             | busybox sed 's/\(..\)\(..\)\(..\)\(..\)\(..\)\(..\)/\1:\2:\3:\4:\5:\6/' \
             | busybox tr 'a-z' 'A-Z')
@@ -553,7 +554,7 @@ if [ "$REQUEST_METHOD" = "GET" ]; then
         printf "Status: 200 OK\r\n"
         printf "Content-Type: application/json\r\n\r\n"
         printf '{"hw_serial_no":"%s","mac":"%s","pon_mode":%s,"pon_auto":%s,"wan_phy_port":%s,"device_name":"%s"}' \
-            "$HW_SERIAL" "$MAC" "$PON_MODE" "$PON_AUTO" "$WAN_PHY_PORT" "$ESC_DEVICE_NAME"
+            "$ESC_HW_SERIAL" "$MAC" "$PON_MODE" "$PON_AUTO" "$WAN_PHY_PORT" "$ESC_DEVICE_NAME"
         exit 0
     fi
 
