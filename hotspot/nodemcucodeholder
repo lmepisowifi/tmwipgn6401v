@@ -1448,7 +1448,7 @@ void handle_update() {
     if (len <= 0) { http.end(); return; }
 
     if (!Update.begin((size_t)len)) {
-        Serial.printf("Update.begin failed: %s\n", Update.getErrorString());
+        Serial.printf("Update.begin failed: %s\n", Update.getErrorString().c_str());
         http.end();
         return;
     }
@@ -1495,7 +1495,7 @@ void handle_update() {
             delay(200);
             ESP.restart(); // Boot into the new image
         } else {
-            Serial.printf("Update.end failed: %s\n", Update.getErrorString());
+            Serial.printf("Update.end failed: %s\n", Update.getErrorString().c_str());
         }
     } else {
         Serial.println("Update aborted: File size mismatch.");
