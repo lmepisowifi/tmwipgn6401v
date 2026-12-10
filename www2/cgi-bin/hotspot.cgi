@@ -2390,6 +2390,8 @@ fi
 # The interface a unit's MAC is connected through right now (wlan1, eth0.2.0,
 # ...), or nothing when it can't be told / ifacelib.sh is absent.
 _unit_iface() { type mac_iface >/dev/null 2>&1 || return 0; mac_iface "$1" "${HOTSPOT_BR:-br1}"; }
+# A unit's admin-defined interface group ("wlan0,wlan1"), nothing when none.
+_unit_group() { type nm_ifgroup >/dev/null 2>&1 || return 0; nm_ifgroup "$1"; }
 
 # ================================================================
 # GET ?action=nodemcus_get
@@ -2413,16 +2415,16 @@ if echo "$QS" | $BB grep -q "action=nodemcus_get"; then
     NM_MAP="/tmp/nm_map.$$"
     : > "$NM_MAP"
     if [ -n "$N1_IP" ] || [ -n "$N1_MAC" ]; then
-        printf '1\t{"id":1,"title":"%s","ip":"%s","mac":"%s","port":"%s","psk":"%s","enabled":%s,"primary":true,"iface":"%s"}\n' \
-            "$(esc_json "${N1_TITLE:-Coin Slot}")" "$(esc_json "$N1_IP")" "$(esc_json "$N1_MAC")" "$(esc_json "$N1_PORT")" "$(esc_json "$N1_PSK")" "$N1_EN_BOOL" "$(esc_json "$(_unit_iface "$N1_MAC")")" >> "$NM_MAP"
+        printf '1\t{"id":1,"title":"%s","ip":"%s","mac":"%s","port":"%s","psk":"%s","enabled":%s,"primary":true,"iface":"%s","group":"%s"}\n' \
+            "$(esc_json "${N1_TITLE:-Coin Slot}")" "$(esc_json "$N1_IP")" "$(esc_json "$N1_MAC")" "$(esc_json "$N1_PORT")" "$(esc_json "$N1_PSK")" "$N1_EN_BOOL" "$(esc_json "$(_unit_iface "$N1_MAC")")" "$(esc_json "$(_unit_group "$N1_MAC")")" >> "$NM_MAP"
     fi
 
     if [ -f "$NODEMCU_EXTRA_FILE" ]; then
         while IFS='|' read -r nid ntitle nip nmac nport npsk nen; do
             case "$nid" in ''|*[!0-9]*) continue ;; esac
             EN_BOOL="true"; [ "${nen:-1}" = "0" ] && EN_BOOL="false"
-            printf '%s\t{"id":%s,"title":"%s","ip":"%s","mac":"%s","port":"%s","psk":"%s","enabled":%s,"primary":false,"iface":"%s"}\n' \
-                "$nid" "$nid" "$(esc_json "$ntitle")" "$(esc_json "$nip")" "$(esc_json "$nmac")" "$(esc_json "$nport")" "$(esc_json "$npsk")" "$EN_BOOL" "$(esc_json "$(_unit_iface "$nmac")")" >> "$NM_MAP"
+            printf '%s\t{"id":%s,"title":"%s","ip":"%s","mac":"%s","port":"%s","psk":"%s","enabled":%s,"primary":false,"iface":"%s","group":"%s"}\n' \
+                "$nid" "$nid" "$(esc_json "$ntitle")" "$(esc_json "$nip")" "$(esc_json "$nmac")" "$(esc_json "$nport")" "$(esc_json "$npsk")" "$EN_BOOL" "$(esc_json "$(_unit_iface "$nmac")")" "$(esc_json "$(_unit_group "$nmac")")" >> "$NM_MAP"
         done < "$NODEMCU_EXTRA_FILE"
     fi
 
@@ -2444,7 +2446,14 @@ if echo "$QS" | $BB grep -q "action=nodemcus_get"; then
     AIF="${NODEMCU_AUTO_IFACE:-$(read_lmehspt_var NODEMCU_AUTO_IFACE)}"
     AIF_B=false; [ "$AIF" = "1" ] && AIF_B=true
     IFD_B=false; type mac_iface >/dev/null 2>&1 && IFD_B=true
-    ok_json "{\"ok\":true,\"nodemcus\":${OUT},\"max_nodemcus\":$NMAX,\"auto_iface\":$AIF_B,\"iface_detect\":$IFD_B}"
+    # Member ports of the hotspot bridge: what an interface group can be made of.
+    PORTS_J=""; PORTS_S=""
+    if type bridge_ports >/dev/null 2>&1; then
+        for _bp in $(bridge_ports "${HOTSPOT_BR:-br1}"); do
+            PORTS_J="${PORTS_J}${PORTS_S}\"$(esc_json "$_bp")\""; PORTS_S=","
+        done
+    fi
+    ok_json "{\"ok\":true,\"nodemcus\":${OUT},\"max_nodemcus\":$NMAX,\"auto_iface\":$AIF_B,\"iface_detect\":$IFD_B,\"ports\":[${PORTS_J}]}"
 fi
 
 # ================================================================
@@ -2462,6 +2471,59 @@ if echo "$QS" | $BB grep -q "action=nodemcu_auto_set"; then
     set_globals_var   "NODEMCU_AUTO_IFACE" "$VAL"
     if [ "$VAL" = "1" ]; then ok_json "{\"ok\":true,\"auto_iface\":true}"; fi
     ok_json "{\"ok\":true,\"auto_iface\":false}"
+fi
+
+# ================================================================
+# POST ?action=nodemcu_ifgroup_set  body: mac=<12 hex>&ifaces=wlan0,wlan1
+# A unit's interface group (ifacelib.sh): extra interfaces whose customers are
+# offered this unit when "Pick the coin slot by interface" is on - typically the
+# 5GHz radio, since a NodeMCU is 2.4GHz only. Keyed by the unit's MAC, so the
+# group follows the unit when it is renumbered (primary delete promotes the
+# next unit). Empty ifaces clears it. Lines for MACs that are no longer a
+# configured unit are dropped on every save.
+# ================================================================
+if echo "$QS" | $BB grep -q "action=nodemcu_ifgroup_set"; then
+    read -n "$CONTENT_LENGTH" POST_DATA
+    type nm_ifgroup >/dev/null 2>&1 || err_json "unsupported"
+    GMAC=$(printf '%s' "$POST_DATA" | $BB sed -n 's/.*mac=\([^&]*\).*/\1/p' | urldecode | $BB tr 'A-F' 'a-f' | $BB tr -cd '0-9a-f')
+    GRAW=$(printf '%s' "$POST_DATA" | $BB sed -n 's/.*ifaces=\([^&]*\).*/\1/p' | urldecode)
+    printf '%s' "$GMAC" | $BB grep -qE '^[0-9a-f]{12}$' || err_json "invalid_mac"
+
+    # Names go into a file that coin.sh matches against bridge port names:
+    # interface-name characters only, no globbing while splitting.
+    GLIST=""; GN=0
+    set -f
+    for _t in $(printf '%s' "$GRAW" | $BB tr ', ' '\n\n'); do
+        [ -n "$_t" ] || continue
+        printf '%s' "$_t" | $BB grep -qE '^[A-Za-z0-9._:-]{1,15}$' || { set +f; err_json "invalid_iface"; }
+        case ",$GLIST," in *",$_t,"*) continue ;; esac
+        GN=$((GN + 1))
+        [ "$GN" -le 16 ] || { set +f; err_json "too_many"; }
+        GLIST="${GLIST:+$GLIST,}$_t"
+    done
+    set +f
+
+    load_coin_env
+    CFG_MACS=$(printf '%s' "${NODEMCU_MAC:-$(read_lmehspt_var NODEMCU_MAC)}" | $BB tr 'A-F' 'a-f' | $BB tr -cd '0-9a-f')
+    if [ -f "$NODEMCU_EXTRA_FILE" ]; then
+        CFG_MACS="$CFG_MACS $($BB awk -F'|' '$1 ~ /^[0-9]+$/ {printf " %s", tolower($4)}' "$NODEMCU_EXTRA_FILE")"
+    fi
+    case " $CFG_MACS " in *" $GMAC "*) ;; *) err_json "not_found" ;; esac
+
+    mkdir -p "$HDATA"
+    GTMP="${NM_IFGROUP_FILE}.tmp"
+    _lock
+    : > "$GTMP" || { _unlock; err_json "write_error"; }
+    if [ -f "$NM_IFGROUP_FILE" ]; then
+        $BB awk -F'|' -v keep=" $CFG_MACS " -v me="$GMAC" \
+            '$1 ~ /^[0-9a-f]{12}$/ && $1 != me && $2 != "" && index(keep, " " $1 " ") > 0 { print }' \
+            "$NM_IFGROUP_FILE" > "$GTMP" || { rm -f "$GTMP"; _unlock; err_json "read_error"; }
+    fi
+    if [ -n "$GLIST" ]; then printf '%s|%s\n' "$GMAC" "$GLIST" >> "$GTMP"; fi
+    $BB mv "$GTMP" "$NM_IFGROUP_FILE"
+    sync
+    _unlock
+    ok_json "{\"ok\":true,\"group\":\"$GLIST\"}"
 fi
 
 # ================================================================

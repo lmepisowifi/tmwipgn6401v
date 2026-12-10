@@ -345,8 +345,8 @@ _node_list_json() {
         _nlj_en="$_nlj_en $_nid"
     done
     # Pick-by-interface (NODEMCU_AUTO_IFACE, www2 > Hotspot > NodeMCUs): a
-    # customer connected through the same interface as one or more units gets
-    # ONLY those units in the list. The portal already skips its picker for a
+    # customer connected through the same interface as one or more units (or
+    # one named in a unit's interface group) gets ONLY those units in the list. The portal already skips its picker for a
     # one-entry list, so a lone match becomes the usual one-tap flow, several
     # matches still get a (shorter) picker, and no match - or an interface that
     # can't be determined, or a missing ifacelib.sh - leaves the full list
@@ -360,7 +360,12 @@ _node_list_json() {
             for _nid in $_nlj_en; do
                 _nlj_mac=$(_node_field "$_nid" 4)
                 [ -n "$_nlj_mac" ] || continue
-                [ "$(mac_iface "$_nlj_mac")" = "$_nlj_cif" ] && _nlj_pick="$_nlj_pick $_nid"
+                # A unit serves the interface it is connected through plus its
+                # admin-defined interface group (e.g. the 5GHz radio).
+                if iface_in_group "$(nm_ifgroup "$_nlj_mac")" "$_nlj_cif" \
+                   || [ "$(mac_iface "$_nlj_mac")" = "$_nlj_cif" ]; then
+                    _nlj_pick="$_nlj_pick $_nid"
+                fi
             done
         fi
     fi

@@ -40,6 +40,14 @@
 IFL_PROC="${IFL_PROC:-/proc}"
 IFL_SYS="${IFL_SYS:-/sys/class/net}"
 
+# Interface groups: per NodeMCU, the admin can name more interfaces that belong
+# to that unit's location on top of the one it is connected through - mainly
+# the 5GHz radio, because a NodeMCU only does 2.4GHz and its customers
+# standing next to it are usually on 5GHz. One line per unit, keyed by the
+# unit's MAC (so a promoted/renumbered unit keeps its group):
+#   aabbccddee02|wlan0,wlan1-va0
+NM_IFGROUP_FILE="${NM_IFGROUP_FILE:-/lmepisowifi/hotspot_data/nodemcus_ifaces.txt}"
+
 mac_iface() {
     local _mi_m _mi_br _mi_p _mi_n _mi_no _mi_pn
     _mi_m=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | tr -cd '0-9a-f')
@@ -88,4 +96,30 @@ mac_iface() {
         fi
     done
     return 1
+}
+
+# nm_ifgroup MAC - the unit's interface group as "wlan0,wlan1" (nothing if none).
+nm_ifgroup() {
+    local _g_m
+    _g_m=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | tr -cd '0-9a-f')
+    [ ${#_g_m} -eq 12 ] && [ -f "$NM_IFGROUP_FILE" ] || return 0
+    awk -F'|' -v m="$_g_m" '$1 == m { print $2; exit }' "$NM_IFGROUP_FILE" 2>/dev/null
+}
+
+# iface_in_group GROUP IFACE - true when IFACE is one of the comma separated names.
+iface_in_group() {
+    [ -n "$1" ] && [ -n "$2" ] || return 1
+    case ",$1," in *",$2,"*) return 0 ;; esac
+    return 1
+}
+
+# bridge_ports [BRIDGE] - the member ports of the hotspot bridge, one per line
+# (what an interface group can be made of).
+bridge_ports() {
+    local _bp_br _bp_p
+    _bp_br="${1:-${HOTSPOT_BR:-br1}}"
+    for _bp_p in "$IFL_SYS/$_bp_br"/brif/*; do
+        [ -e "$_bp_p" ] || continue
+        printf '%s\n' "${_bp_p##*/}"
+    done
 }

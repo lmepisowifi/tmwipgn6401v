@@ -93,7 +93,9 @@
                     When on, a customer connected through the same interface as one or more units
                     (see the <b>Interface</b> column) is offered only those units, so a lone match
                     skips the picker. If no unit shares their interface, or it can't be determined,
-                    they get the normal picker with every in-service unit. A dash in the column means
+                    they get the normal picker with every in-service unit. A NodeMCU is 2.4GHz only, so to
+                    also serve customers on the 5GHz radio, tick it in the unit's Edit dialog
+                    (<b>Interface group</b>). A dash in the column means
                     the unit's interface is unknown right now (offline, or not seen recently on a wired port).
                 </div>
                 <div class="field-hint" id="nm-auto-iface-na" style="margin-top:4px;color:var(--lme-warn,#e0a73c);" hidden>
@@ -164,6 +166,16 @@
                             style="position:absolute;right:6px;top:50%;transform:translateY(-50%);background:none;border:none;cursor:pointer;color:var(--text-secondary);font-size:12px;">Show</button>
                 </div>
 
+                <div id="nm-group-wrap" class="mb-2" hidden>
+                    <label class="form-label" style="font-size:11px;color:var(--text-secondary);">Interface group <span>(optional)</span></label>
+                    <div id="nm-group-list" style="display:flex;flex-wrap:wrap;gap:4px 16px;"></div>
+                    <div class="field-hint" style="margin-top:4px;">
+                        Customers on these interfaces are offered this unit, in addition to the
+                        interface it is connected through. Tick the 5GHz radio here: the NodeMCU
+                        itself only does 2.4GHz.
+                    </div>
+                </div>
+
                 <div class="form-check">
                     <input class="form-check-input" type="checkbox" id="nm-enabled" checked>
                     <label class="form-check-label" for="nm-enabled" style="font-size:13px;">In service</label>
@@ -202,6 +214,8 @@ var _nodemcus  = [];
 var _editingId = null;
 var _nmModal   = null;
 var _maxUnits  = 0;
+var _autoIface = false;   // "pick by interface" switch; the interface group only exists while it is on
+var _ports     = [];      // member ports of the hotspot bridge (what a group is made of)
 
 function loadNodemcus(){
     var empty = document.getElementById('nm-empty');
@@ -215,6 +229,8 @@ function loadNodemcus(){
             _maxUnits = (typeof d.max_nodemcus === 'number') ? d.max_nodemcus : 0;
             var autoSw = document.getElementById('nm-auto-iface');
             if (autoSw) autoSw.checked = !!d.auto_iface;
+            _autoIface = !!d.auto_iface;
+            _ports = Array.isArray(d.ports) ? d.ports : [];
             document.getElementById('nm-auto-iface-na').hidden = (d.iface_detect !== false);
             if (!d.ok || !d.nodemcus.length){
                 _nodemcus = [];
@@ -240,11 +256,57 @@ function setAutoIface(el){
     fetch('/cgi-bin/hotspot.cgi?action=nodemcu_auto_set',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'enabled='+want})
     .then(function(r){ return r.json(); })
     .then(function(d){
-        if (d.ok){ toastr.success(d.auto_iface ? 'Customers are now sent to the unit on their interface' : 'Picker lists every in-service unit again'); }
+        if (d.ok){
+            _autoIface = !!d.auto_iface;
+            renderNodemcus();
+            toastr.success(d.auto_iface ? 'Customers are now sent to the unit on their interface' : 'Picker lists every in-service unit again');
+        }
         else { el.checked = !want; toastr.error('Could not save: '+(d.error||'')); }
         el.disabled = false;
     })
     .catch(function(){ el.checked = !want; el.disabled = false; toastr.error('Network error'); });
+}
+
+function groupToArr(g){ return String(g||'').split(',').filter(function(x){ return x; }); }
+
+// Small "+ wlan0, wlan1" line under a unit's own interface; only while the switch is on.
+function groupNote(n){
+    if (!_autoIface || !n.group) return '';
+    return '<div style="font-size:11px;color:var(--text-secondary);" title="Interface group: this unit is also offered to customers on these interfaces">+ '
+        + escHtml(groupToArr(n.group).join(', ')) + '</div>';
+}
+
+// Interface-group field of the add/edit dialog. Hidden (and never saved) unless
+// "pick by interface" is on. Names stored for ports that are not up right now
+// stay listed and ticked, so saving never silently drops them.
+function syncGroupField(selected){
+    document.getElementById('nm-group-wrap').hidden = !_autoIface;
+    var box = document.getElementById('nm-group-list');
+    box.innerHTML = '';
+    var names = _ports.slice();
+    selected.forEach(function(x){ if (names.indexOf(x) < 0) names.push(x); });
+    if (!names.length){
+        var none = document.createElement('span');
+        none.className = 'field-hint';
+        none.textContent = 'No interfaces found on the hotspot bridge.';
+        box.appendChild(none);
+        return;
+    }
+    names.forEach(function(name){
+        var lab = document.createElement('label');
+        lab.className = 'form-check-label';
+        lab.style.cssText = 'font-size:13px;display:flex;align-items:center;gap:5px;cursor:pointer;';
+        var cb = document.createElement('input');
+        cb.type = 'checkbox'; cb.className = 'form-check-input nm-gp'; cb.style.marginTop = '0';
+        cb.value = name; cb.checked = selected.indexOf(name) >= 0;
+        var code = document.createElement('code');
+        code.textContent = name;
+        lab.appendChild(cb); lab.appendChild(code);
+        box.appendChild(lab);
+    });
+}
+function selectedGroup(){
+    return Array.prototype.map.call(document.querySelectorAll('#nm-group-list input.nm-gp:checked'), function(c){ return c.value; });
 }
 
 // ── Render the table from the in-memory _nodemcus array ──────────────────────
@@ -302,7 +364,7 @@ function renderNodemcus(){
             '<td>'+escHtml(n.title||('Slot '+n.id))+'</td>'+
             '<td><code>'+escHtml(n.ip)+'</code></td>'+
             '<td><code>'+escHtml(formatMac(n.mac))+'</code></td>'+
-            '<td>'+(n.iface ? '<code>'+escHtml(n.iface)+'</code>' : '<span style="color:var(--text-secondary);" title="Unknown right now">&mdash;</span>')+'</td>'+
+            '<td>'+(n.iface ? '<code>'+escHtml(n.iface)+'</code>' : '<span style="color:var(--text-secondary);" title="Unknown right now">&mdash;</span>')+groupNote(n)+'</td>'+
             '<td>'+pills+'</td>'+
             '<td>'+freqCtl+'</td>'+
             '<td>'+actions+'</td>';
@@ -380,6 +442,7 @@ function openAddModal(){
     }
     _editingId = null;
     _resetNmForm();
+    syncGroupField([]);
     document.getElementById('nm-ip-note').textContent = 'IP is assigned automatically from the DHCP pool (the addresses below the range start — see DHCP Settings).';
     document.getElementById('nm-modal-title').textContent = 'Add NodeMCU';
     document.getElementById('nm-confirm').textContent = 'Add NodeMCU';
@@ -400,6 +463,7 @@ function openEditModal(n){
     document.getElementById('nm-psk').type='password';
     document.getElementById('nm-psk-toggle').textContent='Show';
     document.getElementById('nm-enabled').checked = !!n.enabled;
+    syncGroupField(groupToArr(n.group));
     document.getElementById('nm-modal-title').textContent = 'Edit ' + (n.title||('Slot '+n.id)) + (n.primary ? ' (Primary)' : '');
     document.getElementById('nm-confirm').textContent = 'Save Changes';
     if (!_nmModal) _nmModal = new bootstrap.Modal(document.getElementById('nmModal'));
@@ -432,9 +496,19 @@ function submitNodemcu(){
     .then(function(d){
         btn.disabled = false; btn.textContent = orig;
         if (d.ok){
-            toastr.success(_editingId ? 'NodeMCU updated' : 'NodeMCU added');
-            if (_nmModal) _nmModal.hide();
-            loadNodemcus();
+            var finish = function(){
+                toastr.success(_editingId ? 'NodeMCU updated' : 'NodeMCU added');
+                if (_nmModal) _nmModal.hide();
+                loadNodemcus();
+            };
+            if (!_autoIface){ finish(); return; }
+            // The group is keyed by the unit's MAC and has its own endpoint, so it is
+            // saved after the unit itself (a changed MAC takes its group along).
+            fetch('/cgi-bin/hotspot.cgi?action=nodemcu_ifgroup_set',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+                body:'mac='+encodeURIComponent(mac)+'&ifaces='+encodeURIComponent(selectedGroup().join(','))})
+            .then(function(r){ return r.json(); })
+            .then(function(g){ if (!g.ok) toastr.warning('Saved, but the interface group was not: '+(g.error||'')); finish(); })
+            .catch(function(){ toastr.warning('Saved, but the interface group was not (network error)'); finish(); });
         } else if (d.error === 'mac_in_use') {
             toastr.error('That MAC address is already used by another NodeMCU.');
         } else if (d.error === 'pool_full') {
