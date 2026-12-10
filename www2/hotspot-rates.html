@@ -88,6 +88,20 @@
         .add-rate-btn{ background:none;border:1px dashed var(--border-color);color:var(--text-secondary);border-radius:6px;padding:5px 12px;font-size:12px;cursor:pointer;width:100%;margin-top:4px;transition:border-color .18s,color .18s; }
         .add-rate-btn:hover{ border-color:var(--lme-border-strong, #888);color:var(--text-primary); }
         .empty-state{ color:var(--text-secondary);font-size:13px;text-align:center;padding:14px 0; }
+
+        /* ── Time | Data tab bar (own classes: style.css restyles .nav-link for the top menu) ── */
+        .rate-tabs{ display:flex; margin-bottom:14px; border-bottom:1px solid var(--border-color); }
+        .rate-tab{
+            flex:1 1 0; min-height:42px; margin:0; padding:0 12px;
+            background:none; border:0; border-bottom:3px solid transparent; border-radius:0;
+            color:var(--text-secondary); font-family:inherit; font-size:13px; font-weight:700;
+            text-transform:uppercase; letter-spacing:.06em; cursor:pointer;
+            transition:color .15s, border-color .15s;
+        }
+        .rate-tab:hover{ color:var(--text-primary); }
+        .rate-tab[aria-selected="true"]{ color:var(--text-primary); border-bottom-color:var(--accent-color); }
+        .rate-tab:focus-visible{ outline:2px solid var(--accent-color); outline-offset:-3px; }
+        .rate-panel[hidden]{ display:none; }
     </style>
 </head>
 <body>
@@ -104,11 +118,21 @@
         <input type="file" id="rates-import-file-input" accept=".txt" style="display:none;" onchange="handleImportRatesFile(this)">
     </div>
 
+    <!-- Hardware NAT warning: about data usage and speed limits, so it sits above the tabs and shows on both -->
+    <div class="hwnat-warn" id="hwnat-warn" role="alert"></div>
+
+    <!-- One tab per internet type. Both editors stay in the page (only hidden), so unsaved edits
+         survive a switch; each list still saves on its own button. -->
+    <div class="rate-tabs" id="rate-tabs" role="tablist" aria-label="Internet type">
+        <button type="button" class="rate-tab" id="tab-time" role="tab" aria-controls="panel-time" aria-selected="true" onclick="showRateTab('time')">Time</button>
+        <button type="button" class="rate-tab" id="tab-data" role="tab" aria-controls="panel-data" aria-selected="false" tabindex="-1" onclick="showRateTab('data')">Data</button>
+    </div>
+
     <!-- ═══ Time rates ═══ -->
+    <div class="rate-panel" id="panel-time" role="tabpanel" aria-labelledby="tab-time">
     <div class="card">
         <div class="card-header">Time Rates</div>
         <div class="card-body">
-            <div class="hwnat-warn" id="hwnat-warn" role="alert"></div>
             <div class="field-hint mb-2">
                 Peso amounts and the time each one buys. Customers see these exact rates in the
                 WiFi Rates list on the login page once at least one rate is added below.
@@ -129,8 +153,11 @@
         </div>
     </div>
 
+    </div><!-- /panel-time -->
+
     <!-- ═══ Data rates ═══ -->
-    <div class="card mt-3">
+    <div class="rate-panel" id="panel-data" role="tabpanel" aria-labelledby="tab-data" hidden>
+    <div class="card">
         <div class="card-header">Data Rates</div>
         <div class="card-body">
             <div class="field-hint mb-2">
@@ -154,6 +181,7 @@
             </div>
         </div>
     </div>
+    </div><!-- /panel-data -->
 
 </div><!-- /container -->
 
@@ -453,7 +481,31 @@ function postForm(action,body,cb){
     .catch(function(e){toastr.error('Network error');console.error(e);});
 }
 
-window.addEventListener('DOMContentLoaded', loadConfig);
+/* ── Time | Data tabs: the last tab used is remembered in this browser ── */
+function showRateTab(kind){
+    if(kind!=='data') kind='time';
+    ['time','data'].forEach(function(k){
+        var on=(k===kind), tab=document.getElementById('tab-'+k);
+        tab.setAttribute('aria-selected',on?'true':'false');
+        tab.tabIndex=on?0:-1;
+        document.getElementById('panel-'+k).hidden=!on;
+    });
+    try{ localStorage.setItem('lme_rates_tab',kind); }catch(e){}
+}
+document.getElementById('rate-tabs').addEventListener('keydown',function(ev){
+    if(ev.key!=='ArrowLeft' && ev.key!=='ArrowRight') return;
+    var next=(document.getElementById('tab-data').getAttribute('aria-selected')==='true')?'time':'data';
+    showRateTab(next);
+    document.getElementById('tab-'+next).focus();
+    ev.preventDefault();
+});
+
+window.addEventListener('DOMContentLoaded', function(){
+    var t='time';
+    try{ t=localStorage.getItem('lme_rates_tab')||'time'; }catch(e){}
+    showRateTab(t);
+    loadConfig();
+});
 </script>
 </body>
 </html>
