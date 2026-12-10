@@ -82,6 +82,27 @@
         <button class="btn btn-sm btn-outline-secondary" onclick="loadNodemcus()">Refresh</button>
     </div>
 
+    <div class="card mb-3">
+        <div class="card-body" style="display:flex;gap:12px;align-items:flex-start;">
+            <div class="form-check form-switch mb-0" style="padding-top:2px;">
+                <input class="form-check-input" type="checkbox" role="switch" id="nm-auto-iface" onchange="setAutoIface(this)">
+            </div>
+            <div>
+                <label for="nm-auto-iface" class="fw-semibold" style="font-size:13px;cursor:pointer;">Pick the coin slot by interface</label>
+                <div class="field-hint" style="margin-top:2px;">
+                    When on, a customer connected through the same interface as one or more units
+                    (see the <b>Interface</b> column) is offered only those units, so a lone match
+                    skips the picker. If no unit shares their interface, or it can't be determined,
+                    they get the normal picker with every in-service unit. A dash in the column means
+                    the unit's interface is unknown right now (offline, or not seen recently on a wired port).
+                </div>
+                <div class="field-hint" id="nm-auto-iface-na" style="margin-top:4px;color:var(--lme-warn,#e0a73c);" hidden>
+                    Interface detection isn't available on this install, so this switch has no effect.
+                </div>
+            </div>
+        </div>
+    </div>
+
     <div class="card">
         <div class="card-header">NodeMCU Units</div>
         <div class="card-body p-0">
@@ -97,6 +118,7 @@
                             <th>Title</th>
                             <th>IP</th>
                             <th>MAC</th>
+                            <th>Interface</th>
                             <th>Status</th>
                             <th>CPU Freq</th>
                             <th></th>
@@ -191,6 +213,9 @@ function loadNodemcus(){
         .then(function(r){ return r.json(); })
         .then(function(d){
             _maxUnits = (typeof d.max_nodemcus === 'number') ? d.max_nodemcus : 0;
+            var autoSw = document.getElementById('nm-auto-iface');
+            if (autoSw) autoSw.checked = !!d.auto_iface;
+            document.getElementById('nm-auto-iface-na').hidden = (d.iface_detect !== false);
             if (!d.ok || !d.nodemcus.length){
                 _nodemcus = [];
                 empty.textContent='No NodeMCUs configured'; empty.style.display='block';
@@ -207,6 +232,19 @@ function loadNodemcus(){
             empty.style.display='none'; tbl.style.display='table';
         })
         .catch(function(){ empty.textContent='Failed to load NodeMCUs'; tbl.style.display='none'; });
+}
+
+function setAutoIface(el){
+    var want = el.checked ? 1 : 0;
+    el.disabled = true;
+    fetch('/cgi-bin/hotspot.cgi?action=nodemcu_auto_set',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'enabled='+want})
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+        if (d.ok){ toastr.success(d.auto_iface ? 'Customers are now sent to the unit on their interface' : 'Picker lists every in-service unit again'); }
+        else { el.checked = !want; toastr.error('Could not save: '+(d.error||'')); }
+        el.disabled = false;
+    })
+    .catch(function(){ el.checked = !want; el.disabled = false; toastr.error('Network error'); });
 }
 
 // ── Render the table from the in-memory _nodemcus array ──────────────────────
@@ -264,6 +302,7 @@ function renderNodemcus(){
             '<td>'+escHtml(n.title||('Slot '+n.id))+'</td>'+
             '<td><code>'+escHtml(n.ip)+'</code></td>'+
             '<td><code>'+escHtml(formatMac(n.mac))+'</code></td>'+
+            '<td>'+(n.iface ? '<code>'+escHtml(n.iface)+'</code>' : '<span style="color:var(--text-secondary);" title="Unknown right now">&mdash;</span>')+'</td>'+
             '<td>'+pills+'</td>'+
             '<td>'+freqCtl+'</td>'+
             '<td>'+actions+'</td>';

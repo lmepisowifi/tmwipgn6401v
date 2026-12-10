@@ -84,6 +84,8 @@ COIN_BANK_FILE="$HDATA/coin_bank.txt"
 FREE_CLAIM_FILE="$HDATA/free_claims.txt"
 # WiFi Rates expiry/validity bucket tracking - see ratevalidity.sh.
 [ -f /lmepisowifi/hotspot/ratevalidity.sh ] && . /lmepisowifi/hotspot/ratevalidity.sh
+# mac_iface(): which bridge port a MAC is connected through (NodeMCUs page "Interface" column).
+[ -f /lmepisowifi/hotspot/ifacelib.sh ] && . /lmepisowifi/hotspot/ifacelib.sh
 
 _unlock() { rm -f /tmp/hotspot_session.lock/pid 2>/dev/null; rmdir /tmp/hotspot_session.lock 2>/dev/null; }
 _lock() {
@@ -2385,6 +2387,10 @@ if echo "$QS" | $BB grep -q "action=voucher_del"; then
     ok_json "{\"ok\":true,\"code\":\"$CODE\"}"
 fi
 
+# The interface a unit's MAC is connected through right now (wlan1, eth0.2.0,
+# ...), or nothing when it can't be told / ifacelib.sh is absent.
+_unit_iface() { type mac_iface >/dev/null 2>&1 || return 0; mac_iface "$1" "${HOTSPOT_BR:-br1}"; }
+
 # ================================================================
 # GET ?action=nodemcus_get
 # Full merged registry (primary + extras) for the NodeMCUs admin page.
@@ -2407,16 +2413,16 @@ if echo "$QS" | $BB grep -q "action=nodemcus_get"; then
     NM_MAP="/tmp/nm_map.$$"
     : > "$NM_MAP"
     if [ -n "$N1_IP" ] || [ -n "$N1_MAC" ]; then
-        printf '1\t{"id":1,"title":"%s","ip":"%s","mac":"%s","port":"%s","psk":"%s","enabled":%s,"primary":true}\n' \
-            "$(esc_json "${N1_TITLE:-Coin Slot}")" "$(esc_json "$N1_IP")" "$(esc_json "$N1_MAC")" "$(esc_json "$N1_PORT")" "$(esc_json "$N1_PSK")" "$N1_EN_BOOL" >> "$NM_MAP"
+        printf '1\t{"id":1,"title":"%s","ip":"%s","mac":"%s","port":"%s","psk":"%s","enabled":%s,"primary":true,"iface":"%s"}\n' \
+            "$(esc_json "${N1_TITLE:-Coin Slot}")" "$(esc_json "$N1_IP")" "$(esc_json "$N1_MAC")" "$(esc_json "$N1_PORT")" "$(esc_json "$N1_PSK")" "$N1_EN_BOOL" "$(esc_json "$(_unit_iface "$N1_MAC")")" >> "$NM_MAP"
     fi
 
     if [ -f "$NODEMCU_EXTRA_FILE" ]; then
         while IFS='|' read -r nid ntitle nip nmac nport npsk nen; do
             case "$nid" in ''|*[!0-9]*) continue ;; esac
             EN_BOOL="true"; [ "${nen:-1}" = "0" ] && EN_BOOL="false"
-            printf '%s\t{"id":%s,"title":"%s","ip":"%s","mac":"%s","port":"%s","psk":"%s","enabled":%s,"primary":false}\n' \
-                "$nid" "$nid" "$(esc_json "$ntitle")" "$(esc_json "$nip")" "$(esc_json "$nmac")" "$(esc_json "$nport")" "$(esc_json "$npsk")" "$EN_BOOL" >> "$NM_MAP"
+            printf '%s\t{"id":%s,"title":"%s","ip":"%s","mac":"%s","port":"%s","psk":"%s","enabled":%s,"primary":false,"iface":"%s"}\n' \
+                "$nid" "$nid" "$(esc_json "$ntitle")" "$(esc_json "$nip")" "$(esc_json "$nmac")" "$(esc_json "$nport")" "$(esc_json "$npsk")" "$EN_BOOL" "$(esc_json "$(_unit_iface "$nmac")")" >> "$NM_MAP"
         done < "$NODEMCU_EXTRA_FILE"
     fi
 
@@ -2435,7 +2441,27 @@ if echo "$QS" | $BB grep -q "action=nodemcus_get"; then
         }' "$NM_MAP")
     rm -f "$NM_MAP"
     NMAX=$(_nodemcu_pool_size)
-    ok_json "{\"ok\":true,\"nodemcus\":${OUT},\"max_nodemcus\":$NMAX}"
+    AIF="${NODEMCU_AUTO_IFACE:-$(read_lmehspt_var NODEMCU_AUTO_IFACE)}"
+    AIF_B=false; [ "$AIF" = "1" ] && AIF_B=true
+    IFD_B=false; type mac_iface >/dev/null 2>&1 && IFD_B=true
+    ok_json "{\"ok\":true,\"nodemcus\":${OUT},\"max_nodemcus\":$NMAX,\"auto_iface\":$AIF_B,\"iface_detect\":$IFD_B}"
+fi
+
+# ================================================================
+# POST ?action=nodemcu_auto_set  body: enabled=1|0
+# "Pick the coin slot by interface" master switch (coin.sh _node_list_json).
+# Persisted the same three-way way as voucher_toggle so it survives a hotspot
+# restart / reboot; coin.sh picks it up from coin_config.env on its next call.
+# ================================================================
+if echo "$QS" | $BB grep -q "action=nodemcu_auto_set"; then
+    read -n "$CONTENT_LENGTH" POST_DATA
+    VAL=$(printf '%s' "$POST_DATA" | $BB sed -n 's/.*enabled=\([^&]*\).*/\1/p')
+    case "$VAL" in 0|1) ;; *) err_json "bad_value" ;; esac
+    save_coin_env_var "NODEMCU_AUTO_IFACE" "$VAL"
+    set_lmehspt_var   "NODEMCU_AUTO_IFACE" "$VAL"
+    set_globals_var   "NODEMCU_AUTO_IFACE" "$VAL"
+    if [ "$VAL" = "1" ]; then ok_json "{\"ok\":true,\"auto_iface\":true}"; fi
+    ok_json "{\"ok\":true,\"auto_iface\":false}"
 fi
 
 # ================================================================

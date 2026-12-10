@@ -19,6 +19,8 @@
 
 [ -f /tmp/coin_config.env ] && . /tmp/coin_config.env
 [ -f /lmepisowifi/hotspot/macfix.sh ] && . /lmepisowifi/hotspot/macfix.sh
+# mac_iface() - which bridge port a MAC is connected through (NODEMCU_AUTO_IFACE, see _node_list_json).
+[ -f /lmepisowifi/hotspot/ifacelib.sh ] && . /lmepisowifi/hotspot/ifacelib.sh
 # WiFi Rates expiry/validity bucket tracking - see ratevalidity.sh. Not
 # used directly by this script (coin_result.sh does the actual grant), but
 # sourced so mf_reconcile()'s MAC-migration below can also carry a
@@ -336,9 +338,37 @@ _node_label() {
 # show a picker. IP/MAC/PSK are never exposed to this unauthenticated CGI's
 # public callers.
 _node_list_json() {
-    _nlj_out="["; _nlj_sep=""
+    # In-service units, in display order.
+    _nlj_en=""
     for _nid in $(_node_ids); do
         [ "$(_node_field "$_nid" 7)" = "1" ] || continue
+        _nlj_en="$_nlj_en $_nid"
+    done
+    # Pick-by-interface (NODEMCU_AUTO_IFACE, www2 > Hotspot > NodeMCUs): a
+    # customer connected through the same interface as one or more units gets
+    # ONLY those units in the list. The portal already skips its picker for a
+    # one-entry list, so a lone match becomes the usual one-tap flow, several
+    # matches still get a (shorter) picker, and no match - or an interface that
+    # can't be determined, or a missing ifacelib.sh - leaves the full list
+    # exactly as before. Never needed with fewer than two units.
+    _nlj_pick=""
+    set -- $_nlj_en
+    if [ "${NODEMCU_AUTO_IFACE:-0}" = "1" ] && [ $# -gt 1 ] && [ -n "$CLIENT_MAC" ] \
+       && type mac_iface >/dev/null 2>&1; then
+        _nlj_cif=$(mac_iface "$CLIENT_MAC")
+        if [ -n "$_nlj_cif" ]; then
+            for _nid in $_nlj_en; do
+                _nlj_mac=$(_node_field "$_nid" 4)
+                [ -n "$_nlj_mac" ] || continue
+                [ "$(mac_iface "$_nlj_mac")" = "$_nlj_cif" ] && _nlj_pick="$_nlj_pick $_nid"
+            done
+        fi
+    fi
+    _nlj_out="["; _nlj_sep=""
+    for _nid in $_nlj_en; do
+        if [ -n "$_nlj_pick" ]; then
+            case " $_nlj_pick " in *" $_nid "*) ;; *) continue ;; esac
+        fi
         _nlj_out="${_nlj_out}${_nlj_sep}{\"id\":${_nid},\"title\":\"$(_esc_json "$(_node_field "$_nid" 2)")\"}"
         _nlj_sep=","
     done

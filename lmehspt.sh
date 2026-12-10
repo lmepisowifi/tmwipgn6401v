@@ -66,6 +66,9 @@ DATA_TLOCK="${DATA_TLOCK:-10}"
 # Absent or empty on any existing install — the box simply behaves as a
 # single-NodeMCU system, unchanged, until an admin adds a unit via the UI.
 NODEMCU_EXTRA_FILE="/lmepisowifi/hotspot_data/nodemcus_extra.txt"
+# Pick the coin slot by the customer's interface - see defaults.env. This line
+# only has to exist so set_lmehspt_var has something to rewrite.
+NODEMCU_AUTO_IFACE="0"
 
 WAN_INT_DEFAULT="br0"
 WAN_INT="br0"
@@ -3082,6 +3085,7 @@ write_coin_config() {
         printf 'NODEMCU_1_TITLE="%s"\n'     "$NODEMCU_1_TITLE"
         printf 'NODEMCU_1_ENABLED="%s"\n'   "$NODEMCU_1_ENABLED"
         printf 'NODEMCU_EXTRA_FILE="%s"\n'  "$NODEMCU_EXTRA_FILE"
+        printf 'NODEMCU_AUTO_IFACE="%s"\n'  "${NODEMCU_AUTO_IFACE:-0}"
         printf 'COIN_TIMEOUT="%s"\n'        "$COIN_TIMEOUT"
         printf 'COIN_RATES="%s"\n'          "$COIN_RATES"
         printf 'COIN_STRIKE_THRESHOLD="%s"\n' "$COIN_STRIKE_THRESHOLD"
