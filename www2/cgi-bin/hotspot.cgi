@@ -335,6 +335,38 @@ _order_remove_id() {
         && $BB mv "${NODEMCU_ORDER_FILE}.tmp" "$NODEMCU_ORDER_FILE"
     rm -f "${NODEMCU_ORDER_FILE}.tmp" 2>/dev/null
 }
+# The extra unit (#2+) that takes over the primary (#1) slot when the primary is
+# deleted: the first one in DISPLAY order (nodemcus_order.txt, then the extras
+# file's own order) - i.e. the first non-primary row the admin sees in the list.
+# Prints its id, or nothing when there is no extra unit.
+_nodemcu_promote_candidate() {
+    [ -f "$NODEMCU_EXTRA_FILE" ] || return 0
+    $BB awk -F'|' -v orderfile="$NODEMCU_ORDER_FILE" '
+        $1 ~ /^[0-9]+$/ && $1 + 0 != 1 { have[$1 + 0] = 1; if (first == "") first = $1 + 0 }
+        END {
+            found = 0
+            while ((getline l < orderfile) > 0) {
+                gsub(/[^0-9]/, "", l)
+                if (l != "" && ((l + 0) in have)) { print l + 0; found = 1; break }
+            }
+            close(orderfile)
+            if (!found && first != "") print first
+        }' "$NODEMCU_EXTRA_FILE"
+}
+# Display-order bookkeeping for a promotion: the old primary's "1" line goes and
+# the promoted unit's old id takes its place as "1", keeping its position in
+# the list. Best effort, like _order_remove_id.
+_order_promote_id() {
+    [ -f "$NODEMCU_ORDER_FILE" ] || return 0
+    $BB awk -v from="$1" '
+        { gsub(/[^0-9]/, "") }
+        $0 == "" { next }
+        $0 == "1" { next }
+        $0 == from { print "1"; next }
+        { print }' "$NODEMCU_ORDER_FILE" > "${NODEMCU_ORDER_FILE}.tmp" 2>/dev/null \
+        && $BB mv "${NODEMCU_ORDER_FILE}.tmp" "$NODEMCU_ORDER_FILE"
+    rm -f "${NODEMCU_ORDER_FILE}.tmp" 2>/dev/null
+}
 
 # ── DHCP pool / NodeMCU IP helpers ──────────────────────────────────────────
 # NodeMCU static IPs occupy the addresses BELOW the DHCP dynamic pool: from one
@@ -2879,21 +2911,70 @@ if echo "$QS" | $BB grep -q "action=nodemcu_del"; then
         err_json "node_busy"
     fi
 
-    # ---- Deleting the primary (#1): there is no separate row to drop, so wipe
-    # its config vars. No promotion happens - the box is simply left with no
-    # primary coin acceptor until one is configured again (the "allow empty"
-    # behaviour chosen for this build). ----
+    # ---- Deleting the primary (#1): there is no separate row to drop, so its
+    # config vars are rewritten instead. If another unit exists, the first one
+    # in display order is PROMOTED into the #1 slot (it moves out of the extras
+    # file and its IP/MAC/PSK/title/enabled become the primary's vars), so the
+    # box keeps a primary and every "no id means #1" default keeps working.
+    # Only when the primary was the LAST unit are the vars blanked and the box
+    # left with no primary until one is configured again (the "allow empty"
+    # behaviour). Promotion renumbers the unit (N -> 1) and its lock/queue/
+    # pending rows are keyed by id, so it must be idle too (promote_busy), or
+    # the same force=1 retry applies. ----
     if [ "$NID" = "1" ]; then
+        PROMO_ID=$(_nodemcu_promote_candidate)
+        if [ -n "$PROMO_ID" ]; then
+            PROMO_ROW=$($BB awk -F'|' -v id="$PROMO_ID" '$1==id {print; exit}' "$NODEMCU_EXTRA_FILE")
+            P_TITLE=$(printf '%s' "$PROMO_ROW" | $BB awk -F'|' '{print $2}')
+            P_IP=$(printf '%s'    "$PROMO_ROW" | $BB awk -F'|' '{print $3}')
+            P_MAC=$(printf '%s'   "$PROMO_ROW" | $BB awk -F'|' '{print $4}')
+            P_PORT=$(printf '%s'  "$PROMO_ROW" | $BB awk -F'|' '{print $5}')
+            P_PSK=$(printf '%s'   "$PROMO_ROW" | $BB awk -F'|' '{print $6}')
+            P_EN=$(printf '%s'    "$PROMO_ROW" | $BB awk -F'|' '{print $7}')
+            [ -z "$P_TITLE" ] && P_TITLE="Coin Slot"
+            [ -z "$P_PORT" ] && P_PORT=8080
+            [ "$P_EN" = "0" ] || P_EN=1
+            # A malformed row is not promotable: fall back to the plain delete
+            # below instead of writing junk into the primary's vars.
+            if ! _valid_ipv4 "$P_IP" \
+               || ! printf '%s' "$P_MAC" | $BB grep -qE '^[0-9a-f]{12}$' \
+               || [ -z "$P_PSK" ] || ! env_val_safe "$P_PSK" || ! env_val_safe "$P_TITLE"; then
+                PROMO_ID=""
+            fi
+        fi
+        if [ -n "$PROMO_ID" ] && [ "$FORCE" != "1" ] && _nodemcu_busy "$PROMO_ID"; then
+            err_json "promote_busy"
+        fi
+
         load_coin_env
         OLD_NIP=$(read_lmehspt_var NODEMCU_IP)
-        for _k in NODEMCU_IP NODEMCU_MAC NODEMCU_1_TITLE COIN_PSK; do
-            save_coin_env_var "$_k" ""
-            set_lmehspt_var  "$_k" ""
-            set_globals_var  "$_k" ""
-        done
-        save_coin_env_var "NODEMCU_1_ENABLED" "0"
-        set_lmehspt_var  "NODEMCU_1_ENABLED" "0"
-        set_globals_var  "NODEMCU_1_ENABLED" "0"
+        if [ -n "$PROMO_ID" ]; then
+            # Take the unit out of the extras file first: that is the one step
+            # that can refuse (read error), and it refuses before anything has
+            # changed. A duplicate of the promoted unit under #1 is what a
+            # crash between the two steps must never leave behind.
+            _lock
+            if ! _nodemcu_file_replace_excl "$PROMO_ID"; then
+                _unlock
+                err_json "read_error"
+            fi
+            _unlock
+            for _kv in "NODEMCU_IP=$P_IP" "NODEMCU_MAC=$P_MAC" "NODEMCU_PORT=$P_PORT" "NODEMCU_1_TITLE=$P_TITLE" "NODEMCU_1_ENABLED=$P_EN" "COIN_PSK=$P_PSK"; do
+                _k=${_kv%%=*}; _v=${_kv#*=}
+                save_coin_env_var "$_k" "$_v"
+                set_lmehspt_var  "$_k" "$_v"
+                set_globals_var  "$_k" "$_v"
+            done
+        else
+            for _k in NODEMCU_IP NODEMCU_MAC NODEMCU_1_TITLE COIN_PSK; do
+                save_coin_env_var "$_k" ""
+                set_lmehspt_var  "$_k" ""
+                set_globals_var  "$_k" ""
+            done
+            save_coin_env_var "NODEMCU_1_ENABLED" "0"
+            set_lmehspt_var  "NODEMCU_1_ENABLED" "0"
+            set_globals_var  "NODEMCU_1_ENABLED" "0"
+        fi
 
         [ -f /tmp/hotspot_dhcp.pid ] && kill -9 "$(cat /tmp/hotspot_dhcp.pid)" 2>/dev/null
         load_coin_env
@@ -2907,10 +2988,25 @@ if echo "$QS" | $BB grep -q "action=nodemcu_del"; then
             # Its FORWARD DROP used to be left behind until the next restart.
             while iptables -t filter -D FORWARD -d "$OLD_NIP" -j DROP 2>/dev/null; do :; done
         fi
-        NODEMCU_IP=""
+        if [ -n "$PROMO_ID" ]; then
+            NODEMCU_IP="$P_IP"
+            # Extras first: it drops the promoted unit's old extra-side DROP rule
+            # (it is gone from the file now); apply_primary_nodemcu_fw then sweeps
+            # any leftover for that address and inserts the single #1 rule.
+            apply_extra_nodemcu_fw
+        else
+            NODEMCU_IP=""
+        fi
         apply_primary_nodemcu_fw
         _nodemcu_purge_state "1" "$FORCE"
+        if [ -n "$PROMO_ID" ]; then
+            _nodemcu_purge_state "$PROMO_ID" "$FORCE"
+        fi
         touch /tmp/hotspot_qos_reload
+        if [ -n "$PROMO_ID" ]; then
+            _order_promote_id "$PROMO_ID"
+            ok_json "{\"ok\":true,\"id\":1,\"promoted\":$PROMO_ID}"
+        fi
         _order_remove_id "1"
         ok_json "{\"ok\":true,\"id\":1}"
     fi

@@ -123,7 +123,8 @@
                     Each unit needs its own IP and MAC (a static DHCP lease is created
                     automatically) and its own PSK. The unit marked <b>Primary</b> is the
                     box's built-in coin acceptor; it can be edited or removed here just like
-                    any additional unit.
+                    any additional unit. Removing it promotes the next unit in the list to
+                    primary.
                 </div>
 
                 <label class="form-label" style="font-size:11px;color:var(--text-secondary);">Title</label>
@@ -408,18 +409,33 @@ function submitNodemcu(){
 
 function delNodemcu(id, btn, force){
     var n = _nodemcus.filter(function(x){ return String(x.id)===String(id); })[0];
+    // Deleting the primary promotes the next unit in the list (the backend picks
+    // the first non-primary unit in display order - the same one found here).
+    var next = (n && n.primary) ? (_nodemcus.filter(function(x){ return !x.primary; })[0] || null) : null;
+    var nextName = next ? (next.title || ('Slot ' + next.id)) : '';
     var msg = (n && n.primary)
-        ? 'Delete the PRIMARY NodeMCU? This clears the box\'s built-in coin acceptor config entirely — it will stop accepting coins until a unit is configured again.'
+        ? (next
+            ? 'Delete the PRIMARY NodeMCU? \u201c' + nextName + '\u201d (the next unit in the list) will become the new primary.'
+            : 'Delete the PRIMARY NodeMCU? This clears the box\'s built-in coin acceptor config entirely — it will stop accepting coins until a unit is configured again.')
         : 'Delete this NodeMCU? Customers using it mid-session may lose their connection.';
     if (!force && !confirm(msg)) return;
     btn.disabled=true; btn.textContent='…';
     fetch('/cgi-bin/hotspot.cgi?action=nodemcu_del',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'id='+id+(force?'&force=1':'')})
     .then(function(r){ return r.json(); })
     .then(function(d){
-        if (d.ok){ toastr.success('Deleted'); if(_editingId===id){ _editingId=null; if(_nmModal) _nmModal.hide(); } loadNodemcus(); }
+        if (d.ok){
+            toastr.success(d.promoted ? ('Deleted \u2014 \u201c' + nextName + '\u201d is now the primary') : 'Deleted');
+            // A promoted unit changes id (N -> 1), so an open edit form for it is stale.
+            if(_editingId===id || (d.promoted && String(_editingId)===String(d.promoted))){ _editingId=null; if(_nmModal) _nmModal.hide(); }
+            loadNodemcus();
+        }
         else if (d.error === 'node_busy' && !force) {
             btn.disabled=false; btn.textContent='Delete';
             if (confirm('This unit has a coin session in progress or coins not yet credited. Deleting it now can lose those coins.\n\nDelete anyway?')) delNodemcu(id, btn, true);
+        }
+        else if (d.error === 'promote_busy' && !force) {
+            btn.disabled=false; btn.textContent='Delete';
+            if (confirm('The next unit (\u201c' + nextName + '\u201d) would become the primary, but it has a coin session in progress or coins not yet credited, and promoting it resets that state. Doing it now can lose those coins.\n\nDelete anyway?')) delNodemcu(id, btn, true);
         }
         else { toastr.error('Delete failed: '+(d.error||'')); btn.disabled=false; btn.textContent='Delete'; }
     })
