@@ -193,6 +193,11 @@ fetch_large_retry() { # fetch_large_retry <url> <out>
 # that modules.cgi set via the MOD_STATUS_FILE environment variable. No-op
 # when MOD_STATUS_FILE is not set (e.g. when called from the CLI directly).
 set_mod_status() { [ -n "$MOD_STATUS_FILE" ] && printf '%s' "$1" > "$MOD_STATUS_FILE" 2>/dev/null; }
+# set_mod_size — total download size in bytes (0 = unknown), written beside the status file as
+# "<status file>.size". modules.cgi install_status reports it together with how many bytes of
+# $DL/<id>/mod.tar.gz exist so far; the Modules page turns the two into its progress bar.
+# Same no-op-without-MOD_STATUS_FILE rule as set_mod_status.
+set_mod_size() { [ -n "$MOD_STATUS_FILE" ] && printf '%s' "$1" > "$MOD_STATUS_FILE.size" 2>/dev/null; }
 reg_field() { # reg_field <file> <id> <key>
     $BB awk -v want="$2" -v key="$3" '
         /^[[:space:]]*#/ { next }
@@ -573,6 +578,8 @@ do_install() {
     _ver=$(reg_field "$_DL/modules.txt" "$_id" version)
     _url=$(reg_field "$_DL/modules.txt" "$_id" url)
     _sum=$(reg_field "$_DL/modules.txt" "$_id" sha256)
+    _size=$(reg_field "$_DL/modules.txt" "$_id" size | $BB tr -cd '0-9')
+    set_mod_size "${_size:-0}"
     [ -n "$_reqver" ] && log "install: requested $_reqver, registry has $_ver"
     if [ -z "$_url" ] || [ -z "$_sum" ]; then
         release_install_lock "$_id"; echo '{"ok":false,"error":"registry_incomplete"}'; return 1
@@ -667,13 +674,15 @@ emit_status() { # emit_status <id> [regfile]
     _id="$1"; _reg="$2"
     _st=$(state_of "$_id"); [ -z "$_st" ] && { migrate_installed "$_id" && _st=installed || _st=uninstalled; }
     _inst="false"; [ "$_st" = "installed" ] && _inst="true"
-    _iv=$(version_of "$_id"); _av=""; _desc=""
+    _iv=$(version_of "$_id"); _av=""; _desc=""; _sz=""
     if [ -n "$_reg" ] && [ -f "$_reg" ]; then
         _av=$(reg_field "$_reg" "$_id" version); _desc=$(reg_field "$_reg" "$_id" description)
+        _sz=$(reg_field "$_reg" "$_id" size | $BB tr -cd '0-9')
     fi
-    printf '{"id":"%s","name":"%s","installed":%s,"version":"%s","available":"%s","description":"%s"}' \
+    # "size" = download size in bytes from the registry (0 when unknown / offline)
+    printf '{"id":"%s","name":"%s","installed":%s,"version":"%s","available":"%s","description":"%s","size":%s}' \
         "$(json_esc "$_id")" "$(json_esc "$(module_name "$_id")")" "$_inst" \
-        "$(json_esc "$_iv")" "$(json_esc "$_av")" "$(json_esc "$_desc")"
+        "$(json_esc "$_iv")" "$(json_esc "$_av")" "$(json_esc "$_desc")" "${_sz:-0}"
 }
 
 # do_list [local] / do_status <id> [local]
