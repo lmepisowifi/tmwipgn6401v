@@ -392,7 +392,7 @@ function handleImportRatesFile(input){
     var file=input.files&&input.files[0];
     if(!file) return;
     var reader=new FileReader();
-    reader.onload=function(e){
+    reader.onload=async function(e){
         var parsed=parseRatesText(e.target.result);
         if(!parsed.count && !parsed.dataCount){ toastr.error('No valid rates found in file'); return; }
         // Only a list the file actually carries is replaced; the other editor is left alone.
@@ -401,7 +401,7 @@ function handleImportRatesFile(input){
         var existingD=document.querySelectorAll('#data-rate-rows .coin-rate-entry').length;
         if(parsed.count && existing) ask.push('the '+existing+' time rate row(s) with the '+parsed.count+' from this file');
         if(parsed.dataCount && existingD) ask.push('the '+existingD+' data rate row(s) with the '+parsed.dataCount+' from this file');
-        if(ask.length && !confirm('Replace '+ask.join(' and ')+'?\n\nClick Save afterward (on each list) to apply.')) return;
+        if(ask.length && !(await lmeConfirm('Replace '+ask.join(' and ')+'?\n\nClick Save afterward (on each list) to apply.', {title:'Replace rates', okText:'Replace'}))) return;
         if(parsed.count) buildRateRows(parsed.rateStr);
         if(parsed.dataCount) buildDataRows(parsed.dataStr);
         var msg='Imported '+parsed.count+' time and '+parsed.dataCount+' data rate'+((parsed.count+parsed.dataCount)!==1?'s':'');
@@ -446,7 +446,7 @@ function loadConfig(){
 /* Each list is saved on its own, the other one is never sent.
    A list that is meant to be empty goes through the clear mechanism (<list>_clear=1): an empty
    field alone can never clear anything on the server. */
-function saveRates(kind){
+async function saveRates(kind){
     var tokens, other, label, field;
     if(kind==='data'){
         var d=collectDataRates();
@@ -459,7 +459,7 @@ function saveRates(kind){
     if(!tokens){
         var msg='Remove all '+label+' rates? Customers will no longer be able to buy '+label+'.';
         if(!other) msg+='\n\nThe other list is empty too: there would be NOTHING left to buy.';
-        if(!confirm(msg)) return;
+        if(!(await lmeConfirm(msg, {title:'Remove all rates', okText:'Remove all', danger:true}))) return;
         body=field+'_clear=1';
     } else {
         body=field+'='+encodeURIComponent(tokens);

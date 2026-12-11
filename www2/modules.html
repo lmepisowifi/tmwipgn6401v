@@ -181,10 +181,10 @@ var _errorMessages = {
 };
 function errorMessage(code){ return _errorMessages[code] || ('Failed (' + (code || 'unknown_error') + ').'); }
 
-function doInstall(id, isUpdate){
+async function doInstall(id, isUpdate){
     if (_inFlight[id]){ toastr.info('An operation for "' + id + '" is already in progress.'); return; }
     var verb = isUpdate ? 'Update' : 'Install';
-    if (!confirm(verb + ' the "' + id + '" module from GitHub? The download is checksum-verified before it is applied.')) return;
+    if (!(await lmeConfirm(verb + ' the "' + id + '" module from GitHub? The download is checksum-verified before it is applied.', {title:verb+' module', okText:verb}))) return;
     _inFlight[id] = true; render();
     showOverlay(verb + 'ing ' + id + ' — Queued…');
     fetch('/cgi-bin/modules.cgi?action=install', {
@@ -257,12 +257,12 @@ function resumeIfRunning(id){
 }
 
 // ── Uninstall ─────────────────────────────────────────────────────────────
-function doUninstall(id){
+async function doUninstall(id){
     if (_inFlight[id]){ toastr.info('An operation for "' + id + '" is already in progress.'); return; }
     var msg = (id === 'hotspot')
         ? 'Uninstall the Hotspot module? The captive portal, coin acceptor and admin pages will stop and be removed. Your hotspot_data (users, vouchers, income) and settings are KEPT, so reinstalling restores everything.'
         : 'Uninstall the "' + id + '" module?';
-    if (!confirm(msg)) return;
+    if (!(await lmeConfirm(msg, {title:'Uninstall module', okText:'Uninstall', danger:true}))) return;
     _inFlight[id] = true; render();
     showOverlay('Uninstalling ' + id + '…');
     fetch('/cgi-bin/modules.cgi?action=uninstall', {

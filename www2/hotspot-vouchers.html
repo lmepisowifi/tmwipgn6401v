@@ -325,8 +325,8 @@ function quickGenData(mb){
     addVoucher();
 }
 
-function delVoucher(code, btn){
-    if (!confirm('Delete voucher '+code+'?')) return;
+async function delVoucher(code, btn){
+    if (!(await lmeConfirm('Delete voucher '+code+'?', {title:'Delete voucher', okText:'Delete', danger:true}))) return;
     btn.disabled=true; btn.textContent='…';
     fetch('/cgi-bin/hotspot.cgi?action=voucher_del',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'code='+encodeURIComponent(code)})
     .then(function(r){ return r.json(); })

@@ -1116,8 +1116,8 @@ function saveFreeWifi(){
         else toastr.error(freeWifiErr(d.error));
     });
 }
-function resetFreeWifiClaims(){
-    if(!confirm('Let every device claim Free WiFi again? Sessions already running are not affected.')) return;
+async function resetFreeWifiClaims(){
+    if(!(await lmeConfirm('Let every device claim Free WiFi again? Sessions already running are not affected.', {title:'Reset Free WiFi claims', okText:'Reset'}))) return;
     postForm('free_wifi_reset','',function(d){
         if(d.ok){ document.getElementById('fw-claims').textContent='0'; toastr.success('Cleared '+d.cleared+' claim'+(d.cleared===1?'':'s')); }
         else toastr.error(freeWifiErr(d.error));

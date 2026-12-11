@@ -10,6 +10,171 @@
  * presenting this as your own original work.
  */
 
+// ================================================================
+// DIALOGS — lmeConfirm() / lmeAlert(): themed replacements for the
+// browser's confirm() / alert(). Both return a Promise, so callers use
+// `await`:   if (!(await lmeConfirm('Reboot now?', { danger: true }))) return;
+//   lmeConfirm(message, { title, okText, cancelText, danger }) -> true | false
+//   lmeAlert(message, { title, okText })                       -> resolves on close
+// The message is shown as plain text (newlines kept, never parsed as HTML).
+// Esc / a click outside / Cancel all answer "no". With danger:true the
+// Cancel button has focus first, so a stray Enter cannot confirm.
+// ================================================================
+(function () {
+    'use strict';
+    if (window.lmeConfirm) return;
+
+    var CSS = ''
+        + '.lme-dlg-backdrop{position:fixed;top:0;right:0;bottom:0;left:0;z-index:2000;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.55);opacity:0;transition:opacity .12s ease}'
+        + '.lme-dlg-backdrop.lme-in{opacity:1}'
+        + '.lme-dlg{box-sizing:border-box;width:100%;max-width:420px;max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);display:flex;flex-direction:column;'
+        +   'background:var(--lme-modal-bg,var(--bg-surface,#1e1e1e));color:var(--text-primary,#e0e0e0);border:1px solid var(--border-color,#333);border-radius:10px;'
+        +   'box-shadow:0 12px 40px var(--shadow-lg,rgba(0,0,0,.5));transform:translateY(6px) scale(.98);transition:transform .12s ease;outline:none}'
+        + '.lme-dlg-backdrop.lme-in .lme-dlg{transform:none}'
+        + '.lme-dlg-head{padding:14px 16px 0;font-size:15px;font-weight:600}'
+        + '.lme-dlg-body{padding:8px 16px 4px;font-size:14px;line-height:1.45;white-space:pre-line;overflow-wrap:anywhere;overflow-y:auto}'
+        + '.lme-dlg-foot{display:flex;justify-content:flex-end;gap:8px;padding:12px 16px 14px}'
+        + '@media (prefers-reduced-motion:reduce){.lme-dlg-backdrop,.lme-dlg{transition:none}}';
+
+    var queue  = [];   // requests waiting for their turn (native dialogs also show one at a time)
+    var active = null; // request on screen
+    var open   = {};   // kind+message of every request on screen or queued
+    var seq    = 0;
+
+    function ensureStyle() {
+        if (document.getElementById('lme-dlg-style')) return;
+        var s = document.createElement('style');
+        s.id = 'lme-dlg-style';
+        s.textContent = CSS;
+        (document.head || document.documentElement).appendChild(s);
+    }
+
+    function el(tag, cls, text) {
+        var e = document.createElement(tag);
+        if (cls) e.className = cls;
+        if (text !== undefined) e.textContent = text;
+        return e;
+    }
+
+    function button(cls, text) {
+        var b = el('button', cls, text);
+        b.type = 'button';
+        return b;
+    }
+
+    function request(kind, message, opts) {
+        message = (message === undefined || message === null) ? '' : String(message);
+        var key = kind + '\u0000' + message;
+        // A double-click on the button that opens a confirmation must not stack a second
+        // copy (the native confirm() could not be re-entered), so a repeat counts as "no".
+        if (open[key]) return Promise.resolve(false);
+        open[key] = true;
+        return new Promise(function (resolve) {
+            queue.push({ kind: kind, message: message, opts: opts || {}, key: key, resolve: resolve });
+            if (!active) next();
+        });
+    }
+
+    function next() {
+        active = queue.shift() || null;
+        if (active) render(active);
+    }
+
+    function render(req) {
+        ensureStyle();
+        var isConfirm = req.kind === 'confirm';
+        var o = req.opts;
+        var id = 'lme-dlg-' + (++seq);
+
+        // Inside an open Bootstrap modal the dialog has to live in that modal: its focus trap
+        // pulls focus back from anything outside it, which would break the keyboard.
+        var modals = document.querySelectorAll('.modal.show');
+        var host = modals.length ? modals[modals.length - 1] : document.body;
+
+        var backdrop = el('div', 'lme-dlg-backdrop');
+        var box = el('div', 'lme-dlg');
+        box.setAttribute('role', 'alertdialog');
+        box.setAttribute('aria-modal', 'true');
+        box.setAttribute('aria-labelledby', id + '-t');
+        box.setAttribute('aria-describedby', id + '-b');
+        box.tabIndex = -1;
+
+        var head = el('div', 'lme-dlg-head', o.title || (isConfirm ? 'Please confirm' : 'Notice'));
+        head.id = id + '-t';
+        var body = el('div', 'lme-dlg-body', req.message);
+        body.id = id + '-b';
+        var foot = el('div', 'lme-dlg-foot');
+        var cancelBtn = null;
+        if (isConfirm) {
+            cancelBtn = button('btn btn-sm btn-outline-secondary', o.cancelText || 'Cancel');
+            foot.appendChild(cancelBtn);
+        }
+        var okBtn = button('btn btn-sm ' + (o.danger ? 'btn-danger' : 'btn-primary'), o.okText || 'OK');
+        foot.appendChild(okBtn);
+        box.appendChild(head); box.appendChild(body); box.appendChild(foot);
+        backdrop.appendChild(box);
+
+        var prevFocus = document.activeElement;
+        var finished = false;
+        var guard = null;
+
+        function finish(result) {
+            if (finished) return;
+            finished = true;
+            clearInterval(guard);
+            document.removeEventListener('keydown', onKey, true);
+            if (backdrop.parentNode) backdrop.parentNode.removeChild(backdrop);
+            delete open[req.key];
+            if (prevFocus && prevFocus.focus && document.documentElement.contains(prevFocus)) {
+                try { prevFocus.focus(); } catch (e) {}
+            }
+            req.resolve(isConfirm ? result : undefined);
+            next();
+        }
+
+        function onKey(e) {
+            // A held key must never click the focused button for the person.
+            if (e.repeat) { e.preventDefault(); e.stopPropagation(); return; }
+            if (e.key === 'Escape' || e.key === 'Esc') {
+                e.preventDefault(); e.stopPropagation();   // also keeps an open Bootstrap modal from closing
+                finish(false);
+            } else if (e.key === 'Tab') {
+                var f = isConfirm ? [cancelBtn, okBtn] : [okBtn];
+                var i = f.indexOf(document.activeElement);
+                i = e.shiftKey ? (i <= 0 ? f.length - 1 : i - 1) : (i < 0 || i === f.length - 1 ? 0 : i + 1);
+                e.preventDefault();
+                f[i].focus();
+            } else if (e.key === 'Enter' && !o.danger && !(document.activeElement && document.activeElement.tagName === 'BUTTON')) {
+                e.preventDefault();
+                finish(true);
+            }
+        }
+
+        var downOnBackdrop = false;
+        backdrop.addEventListener('mousedown', function (e) { downOnBackdrop = (e.target === backdrop); });
+        backdrop.addEventListener('click', function (e) {
+            if (downOnBackdrop && e.target === backdrop) finish(false);
+            downOnBackdrop = false;
+        });
+        okBtn.addEventListener('click', function () { finish(true); });
+        if (cancelBtn) cancelBtn.addEventListener('click', function () { finish(false); });
+
+        host.appendChild(backdrop);
+        document.addEventListener('keydown', onKey, true);
+        // If the page removes the dialog's host, or hides it (a Bootstrap modal that closes stays in
+        // the DOM, display:none), answer "no" instead of leaving the queue stuck behind a dialog
+        // nobody can see.
+        guard = setInterval(function () {
+            if (!document.documentElement.contains(backdrop) || !backdrop.getClientRects().length) finish(false);
+        }, 400);
+        (isConfirm && o.danger ? cancelBtn : okBtn).focus();
+        requestAnimationFrame(function () { backdrop.className += ' lme-in'; });
+    }
+
+    window.lmeConfirm = function (message, opts) { return request('confirm', message, opts); };
+    window.lmeAlert   = function (message, opts) { return request('alert', message, opts).then(function () {}); };
+}());
+
 (function () {
     // ----------------------------------------------------------------
     // Auth — runs on every page that loads this file
@@ -226,11 +391,11 @@ setInterval(function () {
     // button is pressed, so it costs nothing on every other page load.
     function openQuickSetup() {
         if (window.lmeQuickSetup) { window.lmeQuickSetup.open(); return; }
-        if (typeof bootstrap === 'undefined') { alert('Quick Setup needs the page to finish loading first. Try again in a moment.'); return; }
+        if (typeof bootstrap === 'undefined') { lmeAlert('Quick Setup needs the page to finish loading first. Try again in a moment.'); return; }
         var s = document.createElement('script');
         s.src = '/js/quicksetup.js';
         s.onload = function () { if (window.lmeQuickSetup) window.lmeQuickSetup.open(); };
-        s.onerror = function () { alert('Could not load Quick Setup.'); };
+        s.onerror = function () { lmeAlert('Could not load Quick Setup.'); };
         document.head.appendChild(s);
     }
 

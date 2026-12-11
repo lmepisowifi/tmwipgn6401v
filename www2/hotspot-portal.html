@@ -704,8 +704,8 @@ function uploadLogo() {
     reader.readAsDataURL(_pendingLogo);
 }
 
-function resetLogo() {
-    if (!confirm('Reset logo back to the default favicon.ico?')) return;
+async function resetLogo() {
+    if (!(await lmeConfirm('Reset logo back to the default favicon.ico?', {title:'Reset logo', okText:'Reset'}))) return;
     fetch('/cgi-bin/hotspot.cgi?action=portal_set', {
         method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'},
         body:'title='+encodeURIComponent(document.getElementById('r-title').value.trim()||'lmepisowifi')
@@ -811,8 +811,8 @@ function uploadPromo(slotId) {
     reader.readAsDataURL(file);
 }
 
-function clearPromo(slotId) {
-    if (!confirm('Remove Slide '+slotId.replace('promo','')+' from the portal?')) return;
+async function clearPromo(slotId) {
+    if (!(await lmeConfirm('Remove Slide '+slotId.replace('promo','')+' from the portal?', {title:'Remove slide', okText:'Remove', danger:true}))) return;
     var clearBtn = document.getElementById('slot-clear-btn-'+slotId);
     if (clearBtn) { clearBtn.disabled=true; clearBtn.textContent='Removing…'; }
     fetch('/cgi-bin/hotspot.cgi?action=portal_clear_promo', {
@@ -971,9 +971,9 @@ function uploadAudio(slot) {
     reader.readAsDataURL(file);
 }
 
-function clearAudio(slot) {
+async function clearAudio(slot) {
     var label = AUDIO_SLOT_META[slot].label;
-    if (!confirm('Remove ' + label + ' from the portal?')) return;
+    if (!(await lmeConfirm('Remove ' + label + ' from the portal?', {title:'Remove audio', okText:'Remove', danger:true}))) return;
     fetch('/cgi-bin/hotspot.cgi?action=portal_audio_clear', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -1548,8 +1548,8 @@ loadConfig();
         // phones would switch it off again, so say so before it goes live.
         new Promise(function (res) {
             setTimeout(function () { runAudit(function (bad) { res(bad || []); }); }, 600);
-        }).then(function (bad) {
-            if (bad.length && !window.confirm('Customers’ phones would switch this theme off on these screens:\n\n' + bad.join('\n') + '\n\nUse it anyway?')) { done(); return; }
+        }).then(async function (bad) {
+            if (bad.length && !(await lmeConfirm('Customers’ phones would switch this theme off on these screens:\n\n' + bad.join('\n') + '\n\nUse it anyway?', {title:'Theme may be hidden', okText:'Use anyway', danger:true}))) { done(); return; }
             return api('portal_theme_set', 'theme=' + encodeURIComponent(id)).then(function (r) {
                 if (r.ok) {
                     th.cur = id; renderThemes();
@@ -1597,8 +1597,8 @@ loadConfig();
             if (!d || !d.ok) { done(); return null; }
             return new Promise(function (res) {
                 setTimeout(function () { runAudit(function (bad) { res(bad || []); }); }, 500);
-            }).then(function (bad) {
-                if (bad.length && !window.confirm('Customers\u2019 phones would switch your CSS off on these screens:\n\n' + bad.join('\n') + '\n\nSave anyway?')) { done(); return; }
+            }).then(async function (bad) {
+                if (bad.length && !(await lmeConfirm('Customers\u2019 phones would switch your CSS off on these screens:\n\n' + bad.join('\n') + '\n\nSave anyway?', {title:'CSS may be hidden', okText:'Save anyway', danger:true}))) { done(); return; }
                 return api('portal_css_save', enc(text)).then(function (r) {
                     if (r.ok) {
                         saved = text; info.has_css = 1; info.enabled = 1; showErrors([]);
@@ -1620,8 +1620,8 @@ loadConfig();
             else toastr.error(errText(r.error));
         }).catch(function () { toastr.error('Network error.'); }).then(function () { busy = false; return loadAll(); });
     });
-    $('css-reset').addEventListener('click', function () {
-        if (!window.confirm('Go back to the built-in portal look? Your CSS is kept as the previous version, so you can bring it back with \u201cUndo last save\u201d.')) return;
+    $('css-reset').addEventListener('click', async function () {
+        if (!(await lmeConfirm('Go back to the built-in portal look? Your CSS is kept as the previous version, so you can bring it back with \u201cUndo last save\u201d.', {title:'Reset portal look', okText:'Go back'}))) return;
         busy = true; refresh();
         api('portal_css_reset', '').then(function (r) {
             if (r.ok) toastr.success('Portal is back to the stock look.'); else toastr.error(errText(r.error));

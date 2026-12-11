@@ -253,10 +253,10 @@ function tickLeases(){
     });
 }
 
-function deleteLease(mac, btn){
+async function deleteLease(mac, btn){
     var lease = _leases.filter(function(l){ return l.mac === mac; })[0];
     var ip = lease ? lease.ip : '';
-    if (!confirm('Delete the lease for '+mac+(ip?' ('+ip+')':'')+'? The device will be disconnected and must reconnect to get a new address.')) return;
+    if (!(await lmeConfirm('Delete the lease for '+mac+(ip?' ('+ip+')':'')+'? The device will be disconnected and must reconnect to get a new address.', {title:'Delete lease', okText:'Delete', danger:true}))) return;
     btn.disabled = true; btn.textContent = '…';
     fetch('/cgi-bin/hotspot.cgi?action=dhcp_lease_delete', {
         method: 'POST',

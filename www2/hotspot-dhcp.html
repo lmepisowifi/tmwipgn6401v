@@ -156,7 +156,7 @@ function loadDhcp(){
         .catch(function(){ toastr.error('Network error loading DHCP settings'); });
 }
 
-function saveDhcp(){
+async function saveDhcp(){
     var gw  = document.getElementById('d-gateway').value.trim();
     var st  = document.getElementById('d-start').value.trim();
     var en  = document.getElementById('d-end').value.trim();
@@ -177,8 +177,8 @@ function saveDhcp(){
     }
 
     var gwChanged = (gw !== _origGateway);
-    if (gwChanged && !confirm('Changing the gateway to '+gw+' will move the hotspot subnet and briefly '
-        + 'disconnect clients (and possibly this admin session). Continue?')) return;
+    if (gwChanged && !(await lmeConfirm('Changing the gateway to '+gw+' will move the hotspot subnet and briefly '
+        + 'disconnect clients (and possibly this admin session). Continue?', {title:'Change gateway', okText:'Continue', danger:true}))) return;
 
     showOverlay('Saving DHCP settings…');
     var body = 'gateway='+encodeURIComponent(gw)

@@ -444,14 +444,14 @@ function openCreate() {
     try { E('edit-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) {}
 }
 
-function doDelete(idx) {
+async function doDelete(idx) {
     var p = (profiles || []).filter(function (x) { return x.index === idx; })[0];
     var label = p ? displayName(p) : ('profile ' + idx);
     var msg = 'Delete ' + label + ' and tear down its interface? This cannot be undone.';
     if ((profiles || []).length <= 1) {
         msg += '\n\nThis is the last WAN profile \u2014 the device will have no WAN connection until you create a new one with + New profile.';
     }
-    if (!confirm(msg)) return;
+    if (!(await lmeConfirm(msg, {title:'Delete WAN profile', okText:'Delete', danger:true}))) return;
     showOv('Deleting\u2026');
     fetchJson('/cgi-bin/wan-profile.cgi?action=delete', {
         method: 'POST',
@@ -572,7 +572,7 @@ function setPortMapMask(mask) {
     });
 }
 
-function doSave() {
+async function doSave() {
     if (createMode) { doCreate(); return; }
 
     if (!cur) return;
@@ -618,7 +618,7 @@ function doSave() {
         if (E('f-dnsmode').value === '0') { f.set('dns1', E('f-dns1').value.trim()); f.set('dns2', E('f-dns2').value.trim()); }
     }
 
-    if (cur.cmode !== cm && !confirm('Switch ' + displayName(cur) + ' from ' + CMODE[cur.cmode] + ' to ' + CMODE[cm] + '?')) return;
+    if (cur.cmode !== cm && !(await lmeConfirm('Switch ' + displayName(cur) + ' from ' + CMODE[cur.cmode] + ' to ' + CMODE[cm] + '?', {title:'Change connection type', okText:'Switch'}))) return;
 
     showOv('Saving\u2026');
     fetchJson('/cgi-bin/wan-profile.cgi?action=save', {
@@ -725,8 +725,8 @@ function waitApply() {
     })();
 }
 
-function doReboot() {
-    if (!confirm('Reboot the device now? The WAN and hotspot will be down for about a minute.')) return;
+async function doReboot() {
+    if (!(await lmeConfirm('Reboot the device now? The WAN and hotspot will be down for about a minute.', {title:'Reboot device', okText:'Reboot', danger:true}))) return;
     showOv('Rebooting\u2026 this page will reload when the device is back.');
     fetch('/cgi-bin/wan-profile.cgi?action=reboot', { method: 'POST' }).catch(function () {});
     var tries = 0;

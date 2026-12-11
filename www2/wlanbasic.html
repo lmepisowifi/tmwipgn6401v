@@ -988,7 +988,7 @@ function sendLive(url, body) {
 
 function saveAp(live) {
     const ssid = document.getElementById('ap-ssid').value.trim();
-    if (!ssid) { alert('SSID is required.'); return; }
+    if (!ssid) { lmeAlert('SSID is required.'); return; }
 
     const disabled     = isToggleOn('ap') ? 0 : 1;
     const wlanMode     = document.getElementById('ap-wlanmode').value;
@@ -1213,7 +1213,7 @@ function saveMerge() {
     let iface5  = parseInt(document.getElementById('merge-iface5').value);
 
     if (enabled === 1 && (isNaN(iface24) || isNaN(iface5))) {
-        alert('Select one active 2.4 GHz interface and one active 5 GHz interface.');
+        lmeAlert('Select one active 2.4 GHz interface and one active 5 GHz interface.');
         return;
     }
     if (isNaN(iface24)) iface24 = 0;
@@ -1381,7 +1381,7 @@ function saveNodemcuUnit(id) {
     const band    = parseInt(document.getElementById('nodemcu-band-' + id).value) || 24;
     let   iface   = parseInt(document.getElementById('nodemcu-iface-' + id).value);
     if (enabled === 1 && isNaN(iface)) {
-        alert('Select the interface this NodeMCU connects to.');
+        lmeAlert('Select the interface this NodeMCU connects to.');
         return;
     }
     if (isNaN(iface)) iface = 0;

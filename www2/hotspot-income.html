@@ -337,11 +337,11 @@ function loadIncome(){
 }
 
 // ── Manual reset of a single counter ──
-function resetIncome(which, label){
+async function resetIncome(which, label){
     var msg = (which === 'total')
         ? 'Reset the ALL-TIME TOTAL to \u20b10? This wipes lifetime earnings and cannot be undone.'
         : 'Reset the "' + label + '" counter to \u20b10?';
-    if (!confirm(msg)) return;
+    if (!(await lmeConfirm(msg, {title:'Reset counter', okText:'Reset', danger:true}))) return;
     fetch('/cgi-bin/hotspot.cgi?action=income_reset', {
         method:'POST',
         headers:{ 'Content-Type':'application/x-www-form-urlencoded' },
@@ -769,8 +769,8 @@ function saveTemplates(){
     .finally(function(){ btn.disabled = false; });
 }
 
-function resetTemplates(){
-    if (!confirm('Reset ALL message templates to their default wording? This discards your customizations.')) return;
+async function resetTemplates(){
+    if (!(await lmeConfirm('Reset ALL message templates to their default wording? This discards your customizations.', {title:'Reset templates', okText:'Reset', danger:true}))) return;
     fetch('/cgi-bin/hotspot.cgi?action=notify_templates_reset', { method:'POST',
         headers:{ 'Content-Type':'application/x-www-form-urlencoded' }, body:'' })
         .then(function(r){ return r.json(); })
@@ -904,8 +904,8 @@ function saveBotTemplates(){
     .finally(function(){ btn.disabled = false; });
 }
 
-function resetBotTemplates(){
-    if (!confirm('Reset ALL bot command responses to their default wording? This discards your customizations.')) return;
+async function resetBotTemplates(){
+    if (!(await lmeConfirm('Reset ALL bot command responses to their default wording? This discards your customizations.', {title:'Reset bot responses', okText:'Reset', danger:true}))) return;
     fetch('/cgi-bin/hotspot.cgi?action=bot_templates_reset', { method:'POST',
         headers:{ 'Content-Type':'application/x-www-form-urlencoded' }, body:'' })
         .then(function(r){ return r.json(); })

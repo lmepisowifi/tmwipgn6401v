@@ -885,7 +885,7 @@
             setTimeout(() => { window.location.href = url; }, 6000);
         }
 
-        function saveDhcpMode() {
+        async function saveDhcpMode() {
             const modeVal  = document.getElementById('dhcp-mode').value;
             const relayVal = document.getElementById('dhcp-relay-server').value.trim();
 
@@ -907,10 +907,10 @@
 
             const enteringClient = (modeVal === '3');
             const leavingClient  = (loadedDhcpMode === 3);
-            if (enteringClient && !window.confirm(
+            if (enteringClient && !(await lmeConfirm(
                     'Switch to DHCP client mode?\n\nThis device will drop its current address and ask the '
                   + 'upstream DHCP server for a new one. If this page is not reopened at the new address '
-                  + 'within 90 seconds, the previous mode is restored.')) {
+                  + 'within 90 seconds, the previous mode is restored.', {title:'DHCP client mode', okText:'Switch'}))) {
                 return;
             }
 

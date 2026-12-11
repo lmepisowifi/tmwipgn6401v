@@ -577,8 +577,8 @@ function loadSessions(){
         });
 }
 
-function kickUser(mac, btn){
-    if (!confirm('Kick '+mac+'?')) return;
+async function kickUser(mac, btn){
+    if (!(await lmeConfirm('Kick '+mac+'?', {title:'Kick session', okText:'Kick', danger:true}))) return;
     btn.disabled=true; btn.textContent='…';
     fetch('/cgi-bin/hotspot.cgi?action=kick',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'mac='+encodeURIComponent(mac)})
     .then(function(r){ return r.json(); })
@@ -974,9 +974,9 @@ function confirmImport(mode) {
     .catch(function(){ hideOverlay(); toastr.error('Network error'); _imFileText = null; _imFileName = null; });
 }
 
-function removeUser(mac, btn){
+async function removeUser(mac, btn){
     var _row = findSession(mac), _hasData = !!(_row && (_row.data_total > 0 || _row.data_remaining > 0));
-    if (!confirm('Permanently delete '+mac+' and all their remaining '+(_hasData ? 'time and data' : 'time')+'?\n\nThis cannot be undone.')) return;
+    if (!(await lmeConfirm('Permanently delete '+mac+' and all their remaining '+(_hasData ? 'time and data' : 'time')+'?\n\nThis cannot be undone.', {title:'Delete user', okText:'Delete', danger:true}))) return;
     btn.disabled=true; btn.textContent='…';
     fetch('/cgi-bin/hotspot.cgi?action=remove_user',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'mac='+encodeURIComponent(mac)})
     .then(function(r){ return r.json(); })
@@ -987,9 +987,9 @@ function removeUser(mac, btn){
     .catch(function(){ toastr.error('Network error'); btn.disabled=false; btn.textContent='Remove'; });
 }
 
-function kickAll(){
+async function kickAll(){
     if (!_sessions.length) return;
-    if (!confirm('Kick all '+_sessions.length+' session(s)?')) return;
+    if (!(await lmeConfirm('Kick all '+_sessions.length+' session(s)?', {title:'Kick all sessions', okText:'Kick all', danger:true}))) return;
     showOverlay('Kicking all sessions…');
     var macs = _sessions.map(function(s){ return s.mac; });
     var chain = Promise.resolve();

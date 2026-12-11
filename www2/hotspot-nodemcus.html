@@ -520,7 +520,7 @@ function submitNodemcu(){
     .catch(function(){ btn.disabled = false; btn.textContent = orig; toastr.error('Network error'); });
 }
 
-function delNodemcu(id, btn, force){
+async function delNodemcu(id, btn, force){
     var n = _nodemcus.filter(function(x){ return String(x.id)===String(id); })[0];
     // Deleting the primary promotes the next unit in the list (the backend picks
     // the first non-primary unit in display order - the same one found here).
@@ -531,11 +531,11 @@ function delNodemcu(id, btn, force){
             ? 'Delete the PRIMARY NodeMCU? \u201c' + nextName + '\u201d (the next unit in the list) will become the new primary.'
             : 'Delete the PRIMARY NodeMCU? This clears the box\'s built-in coin acceptor config entirely — it will stop accepting coins until a unit is configured again.')
         : 'Delete this NodeMCU? Customers using it mid-session may lose their connection.';
-    if (!force && !confirm(msg)) return;
+    if (!force && !(await lmeConfirm(msg, {title:'Delete NodeMCU', okText:'Delete', danger:true}))) return;
     btn.disabled=true; btn.textContent='…';
     fetch('/cgi-bin/hotspot.cgi?action=nodemcu_del',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'id='+id+(force?'&force=1':'')})
     .then(function(r){ return r.json(); })
-    .then(function(d){
+    .then(async function(d){
         if (d.ok){
             toastr.success(d.promoted ? ('Deleted \u2014 \u201c' + nextName + '\u201d is now the primary') : 'Deleted');
             // A promoted unit changes id (N -> 1), so an open edit form for it is stale.
@@ -544,21 +544,21 @@ function delNodemcu(id, btn, force){
         }
         else if (d.error === 'node_busy' && !force) {
             btn.disabled=false; btn.textContent='Delete';
-            if (confirm('This unit has a coin session in progress or coins not yet credited. Deleting it now can lose those coins.\n\nDelete anyway?')) delNodemcu(id, btn, true);
+            if (await lmeConfirm('This unit has a coin session in progress or coins not yet credited. Deleting it now can lose those coins.\n\nDelete anyway?', {title:'Coins may be lost', okText:'Delete anyway', danger:true})) delNodemcu(id, btn, true);
         }
         else if (d.error === 'promote_busy' && !force) {
             btn.disabled=false; btn.textContent='Delete';
-            if (confirm('The next unit (\u201c' + nextName + '\u201d) would become the primary, but it has a coin session in progress or coins not yet credited, and promoting it resets that state. Doing it now can lose those coins.\n\nDelete anyway?')) delNodemcu(id, btn, true);
+            if (await lmeConfirm('The next unit (\u201c' + nextName + '\u201d) would become the primary, but it has a coin session in progress or coins not yet credited, and promoting it resets that state. Doing it now can lose those coins.\n\nDelete anyway?', {title:'Coins may be lost', okText:'Delete anyway', danger:true})) delNodemcu(id, btn, true);
         }
         else { toastr.error('Delete failed: '+(d.error||'')); btn.disabled=false; btn.textContent='Delete'; }
     })
     .catch(function(){ toastr.error('Network error'); btn.disabled=false; btn.textContent='Delete'; });
 }
 
-function applyFreq(id, btn){
+async function applyFreq(id, btn){
     var sel = document.getElementById('nm-freq-'+id);
     var freq = sel ? sel.value : '80';
-    if (!confirm('Set this NodeMCU to '+freq+'MHz and reboot it now? Any active coin session on it will be interrupted.')) return;
+    if (!(await lmeConfirm('Set this NodeMCU to '+freq+'MHz and reboot it now? Any active coin session on it will be interrupted.', {title:'Apply frequency', okText:'Apply & reboot'}))) return;
     btn.disabled=true; sel.disabled=true; btn.textContent='…';
     fetch('/cgi-bin/hotspot.cgi?action=nodemcu_setfreq',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'id='+id+'&freq='+freq})
     .then(function(r){ return r.json(); })
@@ -573,11 +573,11 @@ function applyFreq(id, btn){
     })
     .catch(function(){ toastr.error('Network error'); btn.disabled=false; sel.disabled=false; btn.textContent='Apply'; });
 }
-function rebootNodemcu(id, btn){
+async function rebootNodemcu(id, btn){
     var n = _nodemcus.filter(function(x){ return String(x.id)===String(id); })[0];
     var name = n ? (n.title || ('Slot ' + id)) : ('Unit ' + id);
 
-    if (!confirm('Reboot ' + name + ' now? Any active coin session will be interrupted.')) return;
+    if (!(await lmeConfirm('Reboot ' + name + ' now? Any active coin session will be interrupted.', {title:'Reboot NodeMCU', okText:'Reboot', danger:true}))) return;
 
     btn.disabled = true; var orig = btn.textContent; btn.textContent = '…';
     fetch('/cgi-bin/hotspot.cgi?action=nodemcu_reboot', {
@@ -604,7 +604,7 @@ function rebootNodemcu(id, btn){
     });
 }
 
-function resetNodemcu(id, btn){
+async function resetNodemcu(id, btn){
     var n = _nodemcus.filter(function(x){ return String(x.id)===String(id); })[0];
     var name = n ? (n.title || ('Slot ' + id)) : ('Unit ' + id);
 
@@ -612,13 +612,13 @@ function resetNodemcu(id, btn){
     var msg1 = 'FACTORY RESET ' + name.toUpperCase() + '?\n\n'
              + '⚠️ WARNING: This will completely erase its Wi-Fi credentials and configuration!\n\n'
              + 'The unit will disconnect from the hotspot and revert to an open "PisoWifi-Setup" access point.';
-    if (!confirm(msg1)) return;
+    if (!(await lmeConfirm(msg1, {title:'Factory reset', okText:'Continue', danger:true}))) return;
 
     // ── Prompt 2: Final Confirmation ──────────────────────────────────
     var msg2 = 'FINAL CONFIRMATION:\n\n'
              + 'Are you ABSOLUTELY sure you want to proceed?\n\n'
              + 'The coin slot will be completely offline until you connect your phone/PC to "PisoWifi-Setup" (192.168.4.1) and reconfigure it.';
-    if (!confirm(msg2)) return;
+    if (!(await lmeConfirm(msg2, {title:'Final confirmation', okText:'Factory reset', danger:true}))) return;
 
     btn.disabled = true; var orig = btn.textContent; btn.textContent = '…';
     fetch('/cgi-bin/hotspot.cgi?action=nodemcu_reset', {
