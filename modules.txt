@@ -10,8 +10,8 @@ description=Captive portal, coin acceptor (NodeMCU), vouchers, WiFi rates, DHCP 
 
 id=tailscale
 name=Tailscale VPN
-version=1.6.1
-url=https://github.com/lmepisowifi/tmwipgn6401v/releases/download/v1.6.1/lmepisowifi-tailscale-1.6.1.tar.gz
-sha256=f2ea6c066487f316106ee3d3caf81dbfcb24b86efc6e67e843d92c115d3404e2
-size=11411439
+version=1.6.4
+url=https://github.com/lmepisowifi/tmwipgn6401v/releases/download/v1.6.4/lmepisowifi-tailscale-1.6.4.tar.gz
+sha256=4939f336dc0af3a161c6e1a7d39cdc56b6273c2c9b0bd65c42555325b3c0ef4e
+size=11795039
 description=Tailscale VPN (kernel TUN when available, otherwise userspace mode) — advertise subnet routes and Tailscale SSH; configure on the www2 Tailscale page.
