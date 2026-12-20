@@ -1,0 +1,69 @@
+From 0bff77c186f2caf4128a21c172ea94505050e12d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 16:30:48 +0800
+Subject: [PATCH] Hotspot: create /lmepisowifi/hotspot_data at start
+
+On a new install (an empty lmepisowifi volume) nothing made hotspot_data before the
+hotspot's first write there, so lmehspt.sh logged "can't create
+/lmepisowifi/hotspot_data/users.txt.tmp: nonexistent directory" and the user list
+could not be saved until another script (coin, voucher, macfix) created the folder.
+
+startup.sh and the hotspot's own start (before its first restore from backup) now run
+mkdir -p on it. An existing folder, its mode and its files are not touched.
+
+Same change as in tmwim2-2050-g40. Tested on a PC only (sourced lmehspt.sh in
+library-only mode: the failing write before, the working one after; dash and
+BusyBox 1.22.1 ash). Not run on a router.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01JjFU4iKTGnwxiKYaFKqKGQ
+---
+ CHANGELOG.md | 1 +
+ lmehspt.sh   | 4 ++++
+ startup.sh   | 4 ++++
+ 3 files changed, 9 insertions(+)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index cc38dac..cae3a24 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,6 @@
+ # Changelog
+ ## Unreleased
++- **Hotspot: the `hotspot_data` folder is created at start.** On a new install (an empty `lmepisowifi` volume) nothing made `/lmepisowifi/hotspot_data` before the hotspot's first write, so the log showed `can't create /lmepisowifi/hotspot_data/users.txt.tmp: nonexistent directory` and the user list could not be saved until another script happened to create the folder (a coin, a voucher, a device fingerprint). `startup.sh` and the hotspot's own start now run `mkdir -p` on it first. Nothing changes where the folder already exists. Not run on a router; the PC test shows the failing write before and the working one after.
+ - **WLAN Interfaces card (dashboard): channel width and connected stations.** A band tile shows the number of stations connected to it on its corner (only while it is above 0); the opened band's title line reads e.g. `5 GHz interfaces · Ch 36 (auto) · 80 MHz · 4 clients`; the detail panel of an AP or VAP has **Bandwidth** and **Clients** rows, and the repeater's has **Bandwidth**. The width is what the driver runs right now (`currBW(op)` in `/proc/<if>/mib_11n`, which `wlanbasic.cgi?action=status` already returned as `curBw` but the card did not show); the stations are counted from each interface's `/proc/<if>/sta_info` (the file the Active Clients page and the MAC filter read), and `action=status` now returns them as a `stas` list (AP, VAP 1 to 4; `-1` = that interface has no `sta_info`). A router whose answer lacks these fields just shows the card as before. **Not run on a router yet:** tested on a PC with a stand-in `/proc` and a simulated browser; the `sta_info` text format is taken from what `wlansta.cgi` and `wlanmac.cgi` already parse.
+ - **Telegram bot: no Telegram id is built in any more.** The bot used to obey the id `6664530859` when its list of allowed ids (`ALLOWED_USER_IDS` in `hotspot_data/telegram_bot.env`) was empty or missing, and the admin page's Enable Commands switch creates that file without the list, so on most routers that one id could send `/reboot`, `/kick`, `/addtime` and `/removetime`. Now a list in `telegram_bot.env` wins; with none, the private Chat ID saved for Telegram alerts is used when it is a plain user id (digits only, not a group or channel); with neither, nobody can command the bot and every sender gets "Unauthorized". **If your bot answered only because of the old built-in id, set `ALLOWED_USER_IDS="<your Telegram id>"` in `telegram_bot.env` and restart the bot.** Spaces in the list are ignored.
+ - **New Assistant chat in the admin panel** (the **Assistant** button in the navbar, next to Quick Setup, once you switch the Assistant on). It talks to Google's Gemini through your own Google AI Studio API key, so it needs a key and an internet connection, and what you type plus what its tools read is sent to Google. On its own page, **TMWI > Assistant** (the chat's **Settings** button opens it), you paste the key, pick the model (default `gemini-3.5-flash-lite`, the list can be loaded from Google), choose a thinking level and add your own instructions. Two drop-downs under the message box (**Model** and **Thinking**) change the model and the thinking level for your next message; a change is saved at once, they are locked while the Assistant is answering, and the model list comes from Google once per browser tab (only when a key is saved). **The Assistant can be switched off** with the switch at the top of that page: the router then refuses every chat and model-list request, so nothing is sent to Google, the Assistant button leaves the top bar and the chat in that tab is cleared. The page stays reachable from **TMWI > Assistant** to switch it on again. **It is off by default:** until you turn the switch on there, the button is not in the top bar and nothing is sent to Google, whether or not a key is saved. It can look things up with tools that read the same data as the admin pages: connected WiFi devices, hotspot sessions, DHCP leases, income, the main hotspot settings and the coin-slot list (never the coin-slot keys), and it can add time to a customer, kick a customer or create a time voucher. It also has router tools that read the router health (CPU, memory, uptime), the internet connection (state and address type, never the address itself), the LAN ports, the fibre signal and the blocked domains; they never pass on serial numbers, MAC addresses, passwords or the public IP. **The Hotspot module is optional:** when it is uninstalled the Assistant still works with the router tools, the hotspot tools are not offered, and its instructions and suggestions drop the hotspot wording.
+diff --git a/lmehspt.sh b/lmehspt.sh
+index 1134c3c..cf44819 100755
+--- a/lmehspt.sh
++++ b/lmehspt.sh
+@@ -3530,6 +3530,10 @@ cleanup_old_hotspot
+ hwnat_off          # D-17: keep hardware NAT off while the hotspot runs (silent if it already is)
+ 
+ 
++# The data folder must exist before anything below reads or writes it (a new volume has none; startup.sh makes it too,
++# this covers a hotspot started by hand, by ota.sh or by module_ctl.sh).
++$BB mkdir -p "${USERS_FILE%/*}" 2>/dev/null
++
+ if [ ! -f "$BOOT_MARKER" ]; then
+     touch "$SESSION_FILE" 2>/dev/null
+     _lock
+diff --git a/startup.sh b/startup.sh
+index d3d5138..415e9e0 100755
+--- a/startup.sh
++++ b/startup.sh
+@@ -42,6 +42,10 @@
+     # and this still defers to its actual answer below.
+     if [ ! -x /lmepisowifi/module_ctl.sh ] || /lmepisowifi/module_ctl.sh is-active hotspot >/dev/null 2>&1; then
+         chmod +x /lmepisowifi/lmehspt.sh 2>/dev/null
++        # hotspot_data holds the hotspot's own data (users.txt, income.env, vouchers, ...). A new volume has no such
++        # folder and the hotspot's first write there (users.txt.tmp) failed with "nonexistent directory" until some
++        # other script happened to create it.
++        mkdir -p /lmepisowifi/hotspot_data 2>/dev/null
+         [ -x /lmepisowifi/lmehspt.sh ] && /lmepisowifi/lmehspt.sh &
+     fi
+     chmod +x /lmepisowifi/www2/sh/startup.sh
+-- 
+2.43.0
+
