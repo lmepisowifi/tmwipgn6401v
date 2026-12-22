@@ -756,7 +756,7 @@
         var a = S.apply, h = '';
         if (a.phase === 'failed') {
             h += '<div class="qs-err"><strong>Setup stopped.</strong><br>' + esc(a.msg || 'Something went wrong.') + '</div>' +
-                '<div class="qs-hint">The previous configuration is backed up on the device (config.xml.quicksetup.bak) and can be restored from System › MIB Configuration. ' +
+                '<div class="qs-hint">The previous configuration is kept on the device. To go back to it: System › MIB Configuration › Before the last Quick Setup. ' +
                 'Nothing after the failing step was applied.</div>';
         } else {
             h += '<div class="text-center py-3"><div style="font-size:34px;line-height:1;">✓</div><div class="fw-semibold mt-2" style="font-size:16px;">' +

@@ -257,7 +257,7 @@
                             Saving writes the profile, commits the MIB and applies it to the running WAN, so the
                             connection drops for a few seconds. If the live-apply helper is unavailable the change
                             takes effect after a reboot instead. A copy of
-                            <code>/config/config.xml</code> is kept as <code>config.xml.wanprofile.bak</code> first.
+                            the configuration is kept first; <a href="/mibconfig.html">MIB Configuration</a> can restore it.
                         </div>
                     </div>
                 </div>
@@ -556,6 +556,10 @@ function syncVisibility() {
     showAll('.dns-on', E('f-dnsmode').value === '0');
     showAll('.idle-on', cm === 2 && E('f-pppctype').value === '1');
     E('f-mtu').max = (cm === 2) ? 1492 : 1500;
+    // A new profile: the usual MTU of the chosen type, unless another one was typed. PPPoE never takes more than 1492.
+    var mtu = parseInt(E('f-mtu').value, 10);
+    if (cm === 2 && mtu > 1492) E('f-mtu').value = '1492';
+    else if (createMode && cm !== 2 && mtu === 1492) E('f-mtu').value = '1500';
 }
 
 function chk(id) { return E(id).checked ? '1' : '0'; }
