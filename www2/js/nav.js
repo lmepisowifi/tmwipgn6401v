@@ -236,7 +236,7 @@ setInterval(function () {
             { label: 'Interfaces',      href: '/hotspot-ifaces.html',    hotspot: 'always'  },
             { label: 'DHCP Settings',   href: '/hotspot-dhcp.html',      hotspot: 'always'  },
             { label: 'DHCP Leases',     href: '/hotspot-leases.html',    hotspot: 'enabled' },
-            { label: 'Income & Alerts', href: '/hotspot-income.html',    hotspot: 'always'  },
+            { label: 'Income',          href: '/hotspot-income.html',    hotspot: 'always'  },
             { label: 'Portal',          href: '/hotspot-portal.html',    hotspot: 'always'  },
             { label: 'Internet Rates',  href: '/hotspot-rates.html',     hotspot: 'enabled' },
             { label: 'NodeMCUs',        href: '/hotspot-nodemcus.html',  hotspot: 'enabled' },
@@ -265,6 +265,7 @@ setInterval(function () {
             { label: 'Dashboard Layout', href: '/dashboard-layout.html' },
             { label: 'Modules',          href: '/modules.html'       },
             { label: 'Assistant',        href: '/assistant.html'     },
+            { label: 'Telegram',         href: '/telegram.html'      },
             { label: 'Software Update',  href: '/ota.html'           },
         ]},
     ];
