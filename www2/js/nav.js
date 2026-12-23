@@ -253,6 +253,7 @@ setInterval(function () {
         ]},
         { label: 'Terminal', href: '/terminal.html' },
         { label: 'System', children: [
+            { label: 'System Information', href: '/sysinfo.html'     },
             { label: 'Settings',         href: '/system.html'        },
             { label: 'Timezone',         href: '/timezone.html'      },
             { label: 'Accounts',         href: '/accounts.html'      },
