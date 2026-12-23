@@ -155,7 +155,7 @@ update_startup_speed() {
     _UPD_REMOVE=0
     [ -z "$_UPD_SPEED" ] && _UPD_REMOVE=1
 
-    _UPD_TMP="/tmp/startup_sh_$$.tmp"
+    _UPD_TMP="$STARTUP_SH.$$"      # beside it: a move from /tmp is a copy, and a power cut in it left half a start file
 
     busybox awk \
         -v iface="$_UPD_IFACE" \
@@ -173,8 +173,8 @@ update_startup_speed() {
          in_sec && index($0, "wait_for_iface " iface) > 0 { next }
          { print }' \
         "$STARTUP_SH" > "$_UPD_TMP" \
-    && busybox mv "$_UPD_TMP" "$STARTUP_SH" \
-    && busybox chmod 755 "$STARTUP_SH"
+    && [ -s "$_UPD_TMP" ] && busybox chmod 755 "$_UPD_TMP" && sync && busybox mv "$_UPD_TMP" "$STARTUP_SH"
+    rm -f "$_UPD_TMP"
 }
 
 # update_startup_timezone <tz_string> [zoneinfo_path]
@@ -190,7 +190,7 @@ update_startup_timezone() {
 
     [ ! -f "$STARTUP_SH" ] && return
 
-    _UPD_TMP="/tmp/startup_sh_$$.tmp"
+    _UPD_TMP="$STARTUP_SH.$$"      # beside it: a move from /tmp is a copy, and a power cut in it left half a start file
 
     busybox awk \
         -v tz="$_UPD_TZ" \
@@ -212,8 +212,8 @@ update_startup_timezone() {
          in_sec { next }
          { print }' \
         "$STARTUP_SH" > "$_UPD_TMP" \
-    && busybox mv "$_UPD_TMP" "$STARTUP_SH" \
-    && busybox chmod 755 "$STARTUP_SH"
+    && [ -s "$_UPD_TMP" ] && busybox chmod 755 "$_UPD_TMP" && sync && busybox mv "$_UPD_TMP" "$STARTUP_SH"
+    rm -f "$_UPD_TMP"
 }
 
 # ---- WLAN revert state files ----
@@ -2052,7 +2052,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
         # Require the current password to authorise the change
         FORM_CURPASS=$(echo "$POST_DATA" | busybox sed 's/&/\n/g' \
             | busybox grep '^cur_passwd=' | busybox cut -d'=' -f2-)
-        FORM_CURPASS=$(busybox httpd -d "$FORM_CURPASS" | busybox tr -d '\r\n')
+        FORM_CURPASS=$(busybox httpd -d "$FORM_CURPASS" | busybox tr -d '\r\n' | busybox sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
 
         FORM_SUSER=$(echo "$POST_DATA" | busybox sed 's/&/\n/g' \
             | busybox grep '^suser_name=' | busybox cut -d'=' -f2-)
@@ -2074,12 +2074,12 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
             exit 0
         fi
 
-        # Validate new username: 1-32 chars, letters/digits/._- only
+        # Validate new username: 1-29 chars (the router keeps 30 bytes with the end mark, a longer one was cut), letters/digits/._- only
         SUSER_LEN=$(echo -n "$FORM_SUSER" | busybox wc -c | busybox tr -d ' ')
-        if [ -z "$FORM_SUSER" ] || [ "$SUSER_LEN" -gt 32 ]; then
+        if [ -z "$FORM_SUSER" ] || [ "$SUSER_LEN" -gt 29 ]; then
             printf "Status: 400 Bad Request\r\n"
             printf "Content-Type: text/plain\r\n\r\n"
-            printf "Invalid username: must be 1-32 characters"
+            printf "Invalid username: must be 1-29 characters"
             exit 0
         fi
         if ! echo "$FORM_SUSER" | busybox grep -qE '^[A-Za-z0-9._-]+$'; then
@@ -2089,13 +2089,13 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
             exit 0
         fi
 
-        # Validate new password: 4-32 chars, no spaces (only if a new one is given)
+        # Validate new password: 4-29 chars, no spaces (only if a new one is given)
         if [ -n "$FORM_SPASS" ]; then
             SPASS_LEN=$(echo -n "$FORM_SPASS" | busybox wc -c | busybox tr -d ' ')
-            if [ "$SPASS_LEN" -lt 4 ] || [ "$SPASS_LEN" -gt 32 ]; then
+            if [ "$SPASS_LEN" -lt 4 ] || [ "$SPASS_LEN" -gt 29 ]; then
                 printf "Status: 400 Bad Request\r\n"
                 printf "Content-Type: text/plain\r\n\r\n"
-                printf "Invalid password: must be 4-32 characters"
+                printf "Invalid password: must be 4-29 characters"
                 exit 0
             fi
             case "$FORM_SPASS" in
@@ -2108,10 +2108,21 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
             esac
         fi
 
-        # Apply changes
+        # Apply changes, then read them back: what the router stored is what the next login is compared with
+        _acc() { mib get "$1" 2>/dev/null | busybox grep "^$1[[:space:]]*=" | busybox cut -d'=' -f2- | busybox tr -d '\r\n' | busybox sed 's/^[[:space:]]*//;s/[[:space:]]*$//'; }
+        REAL_SUSER=$(_acc SUSER_NAME)
         mib set SUSER_NAME "$FORM_SUSER"
         [ -n "$FORM_SPASS" ] && mib set SUSER_PASSWORD "$FORM_SPASS"
+        if [ "$(_acc SUSER_NAME)" != "$FORM_SUSER" ] || { [ -n "$FORM_SPASS" ] && [ "$(_acc SUSER_PASSWORD)" != "$FORM_SPASS" ]; }; then
+            mib set SUSER_NAME "$REAL_SUSER"; mib set SUSER_PASSWORD "$REAL_PASS"
+            printf "Status: 500 Internal Server Error\r\n"
+            printf "Content-Type: text/plain\r\n\r\n"
+            printf "The router did not store this name or password. Nothing was changed; try other characters."
+            exit 0
+        fi
         mib commit
+        # Whoever is logged in with the old password has to log in again, except this browser
+        for _sf in /tmp/sessions/*; do [ "$_sf" = "$SESSION_FILE" ] || rm -f "$_sf"; done
 
         printf "Status: 200 OK\r\n"
         printf "Content-Type: text/plain\r\n\r\n"
@@ -3249,7 +3260,7 @@ PLAN_EOT
         _update_startup_sched() {
             _UPD_ENABLE="$1"
             [ ! -f "$STARTUP_SH" ] && return
-            _UPD_TMP="/tmp/startup_sched_$$.tmp"
+            _UPD_TMP="$STARTUP_SH.$$"
             busybox awk \
                 -v enable="$_UPD_ENABLE" \
                 -v daemon="$SCHED_DAEMON" \
@@ -3262,8 +3273,8 @@ PLAN_EOT
                  in_sec { next }
                  { print }' \
                 "$STARTUP_SH" > "$_UPD_TMP" \
-            && busybox mv "$_UPD_TMP" "$STARTUP_SH" \
-            && busybox chmod 755 "$STARTUP_SH"
+            && [ -s "$_UPD_TMP" ] && busybox chmod 755 "$_UPD_TMP" && sync && busybox mv "$_UPD_TMP" "$STARTUP_SH"
+            rm -f "$_UPD_TMP"
         }
 
         # ── mode=none ─────────────────────────────────────────────────────────
