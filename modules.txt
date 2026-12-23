@@ -2,16 +2,16 @@
 # A module's version only advances when its files changed.
 id=hotspot
 name=Hotspot / Piso-Wifi
-version=1.6.7
-url=https://github.com/lmepisowifi/tmwipgn6401v/releases/download/v1.6.7/lmepisowifi-hotspot-1.6.7.tar.gz
-sha256=05df9c006dfc9243a1ede541b5565ea38675a57e07a5c6c836f2ec0f08573bc0
-size=1362525
+version=1.6.8
+url=https://github.com/lmepisowifi/tmwipgn6401v/releases/download/v1.6.8/lmepisowifi-hotspot-1.6.8.tar.gz
+sha256=18853795bbecf9381f45fb0fcf34b40d95f9fdeb8ef2e2b2ce55e7f2152e4889
+size=1397895
 description=Captive portal, coin acceptor (NodeMCU), vouchers, WiFi rates, DHCP settings and QoS.
 
 id=tailscale
 name=Tailscale VPN
-version=1.6.4
-url=https://github.com/lmepisowifi/tmwipgn6401v/releases/download/v1.6.4/lmepisowifi-tailscale-1.6.4.tar.gz
-sha256=4939f336dc0af3a161c6e1a7d39cdc56b6273c2c9b0bd65c42555325b3c0ef4e
-size=11795039
+version=1.6.8
+url=https://github.com/lmepisowifi/tmwipgn6401v/releases/download/v1.6.8/lmepisowifi-tailscale-1.6.8.tar.gz
+sha256=ce850c20fbb682a3f8d60cfa97ab3241ffa2616e6c885f9a579e1812534c89a5
+size=11795157
 description=Tailscale VPN (kernel TUN when available, otherwise userspace mode) — advertise subnet routes and Tailscale SSH; configure on the www2 Tailscale page.
