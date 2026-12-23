@@ -57,6 +57,9 @@ busybox mv "$_SESS_TMP" "$SESSION_FILE"
 # `echo "$QUERY_STRING" | busybox grep -q "action=..."` -- a subshell plus a grep exec each,
 # and the actions the dashboard polls every few seconds sit 15-21 tests deep, so the
 # dispatch alone cost more processes than the handler.  Same substring semantics, zero forks.
+mib_num() { mib get "$1" 2>/dev/null | busybox sed -n 's/^[^=]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' | busybox head -n 1; }
+post_num() { case "&$POST_DATA&" in *"&$1="*) _pn="&$POST_DATA&"; _pn=${_pn#*"&$1="}; _pn=${_pn%%&*}; case "$_pn" in ''|*[!0-9]*|???????*) ;; *) printf '%s' "$_pn" | busybox sed 's/^0*\([0-9]\)/\1/' ;; esac ;; esac; }
+lan_tool() { [ -x /lmepisowifi/www2/tool/lanapply ] || chmod 755 /lmepisowifi/www2/tool/lanapply 2>/dev/null; /lmepisowifi/www2/tool/lanapply "$@"; }
 qs_has() {
     case "$QUERY_STRING" in
         *"$1"*) return 0 ;;
@@ -968,6 +971,35 @@ if [ "$REQUEST_METHOD" = "GET" ]; then
         if [ -n "$LO_BL" ]; then LO_B=false; [ "$LO_BL" != 0 ] && LO_B=true; fi
         printf "Status: 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n"
         printf '{"ok":true,"igmp":%s,"block":%s}' "$LO_I" "$LO_B"
+        exit 0
+    fi
+
+    # --- action=bridge_get: MAC ageing time and spanning tree of the LAN bridge: saved, and as it runs now ---
+    if qs_has "action=bridge_get"; then
+        BR_A=$(mib_num BR_AGEING_TIME); BR_S=$(mib_num BR_STP_ENABLED); BR_LA=0; BR_LS=0
+        [ -r /sys/class/net/br0/bridge/ageing_time ] && read -r BR_LA < /sys/class/net/br0/bridge/ageing_time
+        [ -r /sys/class/net/br0/bridge/stp_state ] && read -r BR_LS < /sys/class/net/br0/bridge/stp_state
+        printf 'Status: 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n{"ok":true,"age":%s,"stp":%s,"live_age":%s,"live_stp":%s}' \
+            "${BR_A:-null}" "${BR_S:-null}" "$((BR_LA / 100))" "$([ "$BR_LS" = 0 ] && echo 0 || echo 1)"
+        exit 0
+    fi
+    # --- action=bridge_macs: which device is behind which port, on the LAN's and the hotspot's bridge ---
+    if qs_has "action=bridge_macs"; then
+        printf 'Status: 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+        for _b in br0 br1; do
+            [ -d /sys/class/net/$_b/brif ] || continue
+            for _p in /sys/class/net/$_b/brif/*; do [ -r "$_p/port_no" ] && read -r _n < "$_p/port_no" && echo "P $_b $((_n)) ${_p##*/}"; done
+            echo "B $_b"; /bin/brctl showmacs $_b 2>/dev/null
+        done | busybox awk '
+            BEGIN { printf "{\"ok\":true,\"entries\":[" }
+            $1 == "P" { p[$2 " " $3] = $4; next }
+            $1 == "B" { b = $2; next }
+            $2 ~ /^[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F:]+$/ && length($2) == 17 {
+                n = p[b " " ($1 + 0)]; if (n == "") n = "port " ($1 + 0); gsub(/[^A-Za-z0-9._ -]/, "", n)
+                printf "%s{\"mac\":\"%s\",\"port\":\"%s\",\"br\":\"%s\",\"local\":%s,\"age\":%d}", s, tolower($2), n, b, ($3 == "yes" ? "true" : "false"), $4 + 0
+                s = ","
+            }
+            END { printf "]}" }'
         exit 0
     fi
 
@@ -2211,6 +2243,29 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
     if qs_has "action=syslog_clear"; then
         sh /lmepisowifi/www2/sh/syslog_ctl.sh clear
         printf 'Status: 200 OK\r\nContent-Type: application/json\r\n\r\n{"ok":true}'
+        exit 0
+    fi
+
+    # --- action=bridge_save: age=10..65535 stp=0|1, as the stock Bridging page ---
+    if qs_has "action=bridge_save"; then
+        printf 'Status: 200 OK\r\nContent-Type: application/json\r\n\r\n'
+        BR_A=$(post_num age); BR_S=$(post_num stp)
+        [ -n "$BR_A" ] && [ "$BR_A" -ge 10 ] && [ "$BR_A" -le 65535 ] || { printf '{"ok":false,"error":"The ageing time must be 10 to 65535 seconds"}'; exit 0; }
+        case "$BR_S" in 0|1) ;; *) printf '{"ok":false,"error":"Nothing to save"}'; exit 0 ;; esac
+        mib set BR_AGEING_TIME "$BR_A" >/dev/null 2>&1; mib set BR_STP_ENABLED "$BR_S" >/dev/null 2>&1
+        [ "$(mib_num BR_AGEING_TIME)" = "$BR_A" ] && [ "$(mib_num BR_STP_ENABLED)" = "$BR_S" ] || { printf '{"ok":false,"error":"Could not save the settings"}'; exit 0; }
+        mib commit >/dev/null 2>&1
+        BR_L=true; /bin/brctl setageing br0 "$BR_A" >/dev/null 2>&1 || BR_L=false
+        BR_LS=0; [ -r /sys/class/net/br0/bridge/stp_state ] && read -r BR_LS < /sys/class/net/br0/bridge/stp_state; [ "$BR_LS" = 0 ] || BR_LS=1
+        if [ "$BR_LS" != "$BR_S" ]; then
+            # the switch chip must hand the spanning tree frames of the LAN ports to the kernel, or the bridge hears nothing there
+            if [ "$BR_S" = 1 ]; then
+                if lan_tool stp on </dev/null >/dev/null 2>&1; then /bin/brctl setfd br0 20 >/dev/null 2>&1; /bin/brctl stp br0 on >/dev/null 2>&1 || BR_L=false; else BR_L=false; fi
+            else
+                /bin/brctl stp br0 off >/dev/null 2>&1 || BR_L=false; /bin/brctl setfd br0 1 >/dev/null 2>&1; lan_tool stp off </dev/null >/dev/null 2>&1
+            fi
+        fi
+        printf '{"ok":true,"live":%s}' "$BR_L"
         exit 0
     fi
 

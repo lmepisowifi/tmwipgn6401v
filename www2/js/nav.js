@@ -232,6 +232,7 @@ setInterval(function () {
             { label: 'LAN Settings', href: '/lan.html'        },
             { label: 'DHCP Leases',  href: '/lan-leases.html' },
             { label: 'ARP Table',    href: '/arp.html'        },
+            { label: 'Bridging',     href: '/bridge.html'     },
         ]},
         { label: 'Interfaces', children: [
             { label: 'WAN Profiles', href: '/wan-profile.html' },
