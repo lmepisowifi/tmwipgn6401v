@@ -457,6 +457,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
         __CL="${CONTENT_LENGTH:-0}"; case "$__CL" in *[!0-9]*|"") __CL=0 ;; esac
         [ "$__CL" -gt 65536 ] && __CL=65536
         POST_DATA=$(busybox dd bs=1 count="$__CL" 2>/dev/null)
+        [ "$LME_ROLE" != user ] || user_still
 
         FORM_REGDOM=$(pd_int regdomain 0)
         if [ "$FORM_REGDOM" -lt 1 ] || [ "$FORM_REGDOM" -gt 15 ]; then
@@ -512,6 +513,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
         __CL="${CONTENT_LENGTH:-0}"; case "$__CL" in *[!0-9]*|"") __CL=0 ;; esac
         [ "$__CL" -gt 65536 ] && __CL=65536
         POST_DATA=$(busybox dd bs=1 count="$__CL" 2>/dev/null)
+        [ "$LME_ROLE" != user ] || user_still
 
         FORM_BSTEER=$(pd_int band_steering 0)
         case "$FORM_BSTEER" in 0|1|3) ;; *) FORM_BSTEER=0 ;; esac
@@ -613,6 +615,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
     __CL="${CONTENT_LENGTH:-0}"; case "$__CL" in *[!0-9]*|"") __CL=0 ;; esac
     [ "$__CL" -gt 65536 ] && __CL=65536
     POST_DATA=$(busybox dd bs=1 count="$__CL" 2>/dev/null)
+    [ "$LME_ROLE" != user ] || user_still
 
     FORM_MIMO=$(pd_int mimo          0)
     FORM_TXBF=$(pd_int txbf          0)
