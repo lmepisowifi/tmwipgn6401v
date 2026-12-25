@@ -188,6 +188,7 @@
     // ---------------------------------------------------------------
     // Load current value
     // ---------------------------------------------------------------
+    var loaded = false;
     function loadStatus() {
         setFormLocked(true);
         showOverlay('Loading\u2026');
@@ -195,6 +196,7 @@
             .then(function(r) { return r.json(); })
             .then(function(d) {
                 var tz = d.tz || 'UTC0';
+                loaded = true;
                 document.getElementById('tz-current').textContent = tz;
                 selectTzValue(tz);
                 hideOverlay(function() { setFormLocked(false); });
@@ -209,6 +211,7 @@
     // Apply
     // ---------------------------------------------------------------
     function applyTimezone() {
+        if (!loaded) { toastr['error']('The timezone did not load from the router, so nothing was saved. Loading it again.'); loadStatus(); return; }
         var sel = document.getElementById('tz-select');
         var tz = sel.value;
 
