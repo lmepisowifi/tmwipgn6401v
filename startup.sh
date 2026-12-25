@@ -17,6 +17,19 @@
         sleep 2
     done
 
+    # --- STEP 1.1: Power cut in the middle of an update or rollback ---
+    # Two renames exchange a folder; between them it is only there under its other name. ota.sh goes on with the job at its next check.
+    _uj=$(busybox cat /lmepisowifi/.ota_job 2>/dev/null)
+    for _uc in www2 ota.sh module_ctl.sh defaults.env defaults.ota.env hotspot lmehspt.sh sch iptables; do
+        [ -e "/lmepisowifi/$_uc" ] && continue
+        case $_uc in hotspot|lmehspt.sh|sch|iptables) busybox grep -q '^uninstalled' /lmepisowifi/modules/hotspot.state 2>/dev/null && continue ;; esac
+        for _ux in .ota_rb .ota_old; do
+            [ -e "/lmepisowifi/$_uc$_ux" ] && busybox mv "/lmepisowifi/$_uc$_ux" "/lmepisowifi/$_uc" && break
+        done
+    done
+    # what such a job had unpacked or put aside fills the flash. A rollback still needs its parts
+    [ -d /lmepisowifi/.ota_stage ] && busybox rm -rf /lmepisowifi/.ota_stage
+    [ "$_uj" = rollback ] || busybox rm -rf /lmepisowifi/*.ota_rb
     # --- STEP 1.4: Block HTTP from WAN ---
     iptables -I INPUT ! -i br0 -p tcp --dport 80 -j DROP 2>/dev/null
     
@@ -172,7 +185,14 @@
             echo "# --- END_OTA_CRON ---"
         } >> "$CRON_FILE"
     fi
-    busybox pidof crond >/dev/null || busybox crond -c /config/crontabs -l 8 &
+    # The vendor firmware of the M2 reads /var/run/crond.pid about 30 s into the boot and kills that crond. In case this one does it too: start
+    # crond, wait for its pid file, delete it. pidof cannot see "busybox crond", so look with ps.
+    if ! busybox ps | busybox grep -q '[b]usybox crond -c'; then
+        busybox crond -c /config/crontabs -l 8
+        _n=0
+        while [ ! -f /var/run/crond.pid ] && [ "$_n" -lt 5 ]; do sleep 1; _n=$((_n + 1)); done
+        rm -f /var/run/crond.pid
+    fi
     # SSH (dropbear) lifecycle is managed entirely by ipacl.sh, called via
     # www2/sh/startup.sh → apply_all at boot. It reads ACC_TBL.0.ssh (level)
     # and ACC_TBL.0.ssh_port from the mib and calls dropbear_start /
