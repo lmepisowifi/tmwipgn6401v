@@ -2,10 +2,10 @@
 # A module's version only advances when its files changed.
 id=hotspot
 name=Hotspot / Piso-Wifi
-version=1.6.13
-url=https://github.com/lmepisowifi/tmwipgn6401v/releases/download/v1.6.13/lmepisowifi-hotspot-1.6.13.tar.gz
-sha256=ae3c59905723df4e30d586dc8cb6d45c6924fc21fe14454290d3b3694ad2bf63
-size=1441567
+version=1.6.14
+url=https://github.com/lmepisowifi/tmwipgn6401v/releases/download/v1.6.14/lmepisowifi-hotspot-1.6.14.tar.gz
+sha256=43f81eb695dc90de49a5031b6a538876e77de6e0324fed3546b7688299066f3d
+size=1443129
 description=Captive portal, coin acceptor (NodeMCU), vouchers, WiFi rates, DHCP settings and QoS.
 
 id=tailscale
@@ -18,8 +18,8 @@ description=Tailscale VPN (kernel TUN when available, otherwise userspace mode) 
 
 id=acs
 name=Access Points (TR-069)
-version=1.6.13
-url=https://github.com/lmepisowifi/tmwipgn6401v/releases/download/v1.6.13/lmepisowifi-acs-1.6.13.tar.gz
-sha256=79a4bc5983d0ed2c54f34f67bb7d9a1ee9f21178d16ec0d62b1b1abf4cddb7f8
-size=2866406
+version=1.6.14
+url=https://github.com/lmepisowifi/tmwipgn6401v/releases/download/v1.6.14/lmepisowifi-acs-1.6.14.tar.gz
+sha256=08ae0681c7cbf96d8bbc4434053d8d22aaa6dd94206e40cef4edddb333abb79b
+size=2890549
 description=Manage other access points that have TR-069: WiFi, LAN ports and WAN profiles, over the home or hotspot network.
