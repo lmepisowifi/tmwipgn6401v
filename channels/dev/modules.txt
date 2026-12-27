@@ -23,3 +23,11 @@ url=https://github.com/lmepisowifi/tmwipgn6401v/releases/download/v1.6.14/lmepis
 sha256=08ae0681c7cbf96d8bbc4434053d8d22aaa6dd94206e40cef4edddb333abb79b
 size=2890549
 description=Manage other access points that have TR-069: WiFi, LAN ports and WAN profiles, over the home or hotspot network.
+
+id=doom
+name=Doom
+version=1.6.15
+url=https://github.com/lmepisowifi/tmwipgn6401v/releases/download/v1.6.15/lmepisowifi-doom-1.6.15.tar.gz
+sha256=6b08ae4bb2640011bab907edd67b06991405b94c3a6deb43395c9b6a88fee7ba
+size=2029997
+description=The shareware episode of DOOM, running on the router and played in the browser.
