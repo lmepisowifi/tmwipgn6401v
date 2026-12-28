@@ -19,6 +19,8 @@
 #   dev     channels/dev/                      written by release.yml at every release
 #   lts     channels/lts/                      goes along with stable (follows=stable) until a version is given to it by hand
 # and channels/<name>/CHANGELOG.md, the list as it was in that version.
+# channels/stable/coin_nodemcu.bin is the NodeMCU firmware of Stable, for the flasher on the website (lmepisowifi.github.io/nodemcu.html).
+# hotspot/firmware/ has that of the newest release, which can be a Dev one.
 set -euo pipefail
 REPO="${GITHUB_REPOSITORY:?}"; CHANNEL="${CHANNEL:-}"; VERSION="${VERSION:-}"; VERSION="${VERSION#v}"; FORCE="${FORCE:-0}"
 fail() { echo "::error::$*"; exit 1; }
@@ -70,6 +72,17 @@ check "web interface" "$(val url "$W/manifest")" "$(val sha256 "$W/manifest")"
 for id in $(sed -n 's/^id=//p' "$W/modules"); do check "module $id" "$(field "$W/modules" "$id" url)" "$(field "$W/modules" "$id" sha256)"; done
 check "new installs" "$(val default_url "$W/manifest")" "$(val default_sha256 "$W/manifest")" "$W/default.tar.gz"
 
+# The firmware of this version, by the checksum it announced: the file is committed after the tag, so it is looked up among all that main had
+FW=""
+if [ "$CHANNEL" = stable ]; then
+  for h in $(git log --format=%H -- hotspot/firmware/coin_nodemcu.bin); do
+    git show "$h:hotspot/firmware/coin_nodemcu.bin" > "$W/nodemcu.bin" 2>/dev/null || continue
+    [ "$(md5sum < "$W/nodemcu.bin" | awk '{print $1}')" = "$(val nodemcu_md5 "$W/manifest")" ] || continue
+    FW=$W/nodemcu.bin; break
+  done
+  [ -n "$FW" ] || echo "::warning::the NodeMCU firmware of $VERSION is not in the history: the website keeps the one it has"
+fi
+
 put() {        # MANIFEST MODULES CHANNEL
   mkdir -p "channels/$3" dist; cp "$W/manifest" "$1"; cp "$W/modules" "$2"
   git show "v$VERSION:CHANGELOG.md" > "channels/$3/CHANGELOG.md" 2>/dev/null || cp CHANGELOG.md "channels/$3/CHANGELOG.md"
@@ -77,6 +90,7 @@ put() {        # MANIFEST MODULES CHANNEL
 }
 apply() {
   put "$T" "$TM" "$CHANNEL"
+  if [ -n "$FW" ]; then cp "$FW" channels/stable/coin_nodemcu.bin; git add -f channels/stable/coin_nodemcu.bin; fi
   if [ "$CHANNEL" = stable ]; then
     # The copy with the fixed name is for new installs, so it follows stable and not dev
     cp "$W/default.tar.gz" dist/lmepisowifi-default.tar.gz; git add -f dist/lmepisowifi-default.tar.gz
