@@ -1,10 +1,10 @@
-version=1.6.15
-url=https://github.com/lmepisowifi/tmwipgn6401v/releases/download/v1.6.15/lmepisowifi-1.6.15.tar.gz
-url_mirror=https://cdn.jsdelivr.net/gh/lmepisowifi/tmwipgn6401v@main/dist/lmepisowifi-1.6.15.tar.gz
-sha256=c317658354c665599c74f57d321239fba2faeeb39c2fe3b0060450fa2b1627bd
-notes=Release 1.6.15
+version=1.6.18
+url=https://github.com/lmepisowifi/tmwipgn6401v/releases/download/v1.6.18/lmepisowifi-1.6.18.tar.gz
+url_mirror=https://cdn.jsdelivr.net/gh/lmepisowifi/tmwipgn6401v@main/dist/lmepisowifi-1.6.18.tar.gz
+sha256=18ae1088375a3b47473e8533268bafbee571895f4f76636870922d30432740e1
+notes=Release 1.6.18
 nodemcu_version=1.4.2
 nodemcu_md5=bade8b84a39954eafa34cd2f3cfed64e
-default_url=https://github.com/lmepisowifi/tmwipgn6401v/releases/download/v1.6.15/lmepisowifi-default.tar.gz
-default_sha256=71f65752105babd46184b4ec0879a41d058c3df1ff49eeb62b72bed3317aad4f
+default_url=https://github.com/lmepisowifi/tmwipgn6401v/releases/download/v1.6.18/lmepisowifi-default.tar.gz
+default_sha256=60357563a4955c8f20634a5611e62b342b7535bb9c9f948e2bd29ee1b94d5990
 follows=stable
