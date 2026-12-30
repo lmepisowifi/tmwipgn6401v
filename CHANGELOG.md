@@ -1,5 +1,6 @@
 # Changelog
 ## Unreleased
+- **Carousel slides no longer stay at "Saving…".** A large picture took the router minutes to decode. Decoding is now quick, and the page shrinks large photos before it sends them.
 - **Hardware NAT is turned off also when the router has no `trap_to_ps`.** The hotspot could not turn it off before, so data usage and speed limits could miss long downloads.
 - **A renamed WiFi no longer shows its old and new names at the same time.** Phones saw the network flip between the two on the same radio, because the name was written into the running radio, which goes on broadcasting the old one until it starts again. A rename now restarts that WiFi for a few seconds, for the main and the extra networks. If you are on the main WiFi you rename, join the new name within 90 seconds, or the old name comes back.
 - **System Information shows the chip version** (for example Gen1, rev B), read from the RTL9607C itself.
