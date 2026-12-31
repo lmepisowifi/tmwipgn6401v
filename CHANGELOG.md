@@ -1,5 +1,6 @@
 # Changelog
 ## Unreleased
+- **Changing TX Beamforming no longer goes into the running WiFi driver,** which could crash the router. It now restarts that band (2.4 or 5 GHz), with a countdown and the usual way back after 90 seconds. Other settings, the guard interval included, are applied as before.
 - **The LOS light is off with Ethernet WAN** (PON_MODE 0): there is no fiber to lose, and it stayed on all the time. Fiber modes are not changed. Takes effect at the next restart.
 - **Renaming the main WiFi shows the seconds left** to join the new name before the old one comes back.
 - **The WiFi Basic page is shorter and simpler.** The main WiFi is first and already open, with two settings per row; the extra networks and the repeater share one list with a switch, name and Apply button each; the long explanations are a line each. Nothing about what is saved has changed.
